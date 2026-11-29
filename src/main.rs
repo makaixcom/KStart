@@ -1925,6 +1925,7 @@ unsafe extern "system" fn main_wnd_proc(
                             }
                         }
                     });
+                    main_search::sync(hwnd);
                     if pending_hrgn != 0 {
                         apply_hrgn_safely(hwnd, pending_hrgn);
                     }
@@ -2974,8 +2975,9 @@ unsafe extern "system" fn main_wnd_proc(
                     }
                 }
             });
-            EndPaint(hwnd, &ps);
             if let Some(background) = search_background { main_search::update_background(hwnd, background); }
+            EndPaint(hwnd, &ps);
+            main_search::paint_pending(hwnd);
             0
         }
 
@@ -4477,11 +4479,9 @@ fn main() {
             start_y = start_y.clamp(info.rcWork.top, (info.rcWork.bottom - win_h).max(info.rcWork.top));
         }
 
-        let ex_style = if always_on_top {
-            WS_EX_TOPMOST
-        } else {
-            WS_EX_TOOLWINDOW
-        };
+        // 父画布与原生搜索框一起合成，防止缩放时分帧显示。
+        let ex_style = windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_COMPOSITED
+            | if always_on_top { WS_EX_TOPMOST } else { WS_EX_TOOLWINDOW };
         let win_title = to_wide("快速启动 5");
 
         let hwnd = CreateWindowExW(
