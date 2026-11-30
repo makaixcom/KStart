@@ -325,6 +325,13 @@ pub unsafe fn update_background(parent: HWND, background: Background) {
     data.pixels.replace(background.pixels);
     InvalidateRect(edit, ptr::null(), 1);
 }
+/// 父窗口 EndPaint 后补齐输入框绘制，避免底图单独显示一帧。
+pub unsafe fn paint_pending(parent: HWND) {
+    let edit = control(parent);
+    if edit != 0 && IsWindowVisible(edit) != 0 {
+        RedrawWindow(edit, ptr::null(), 0, RDW_UPDATENOW);
+    }
+}
 unsafe extern "system" fn edit_proc(
     edit: HWND,
     message: u32,
