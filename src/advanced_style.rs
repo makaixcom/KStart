@@ -26,13 +26,13 @@ const ACCENT: u32 = rgb(14, 113, 125);
 const LIGHT_ACCENT: u32 = rgb(223, 242, 242);
 
 const ICONS: [&[u8]; 7] = [
-    include_bytes!("../assets/icons/menu_options.png"),
-    include_bytes!("../assets/icons/im_props.png"),
-    include_bytes!("../assets/icons/ctx_search.png"),
-    include_bytes!("../assets/icons/im_edit.png"),
-    include_bytes!("../assets/icons/menu_skin.png"),
-    include_bytes!("../assets/icons/cat_laptop.png"),
-    include_bytes!("../assets/icons/menu_schedule.png"),
+    crate::optional_icons::MENU_OPTIONS,
+    crate::optional_icons::IM_PROPS,
+    crate::optional_icons::CTX_SEARCH,
+    crate::optional_icons::IM_EDIT,
+    crate::optional_icons::MENU_SKIN,
+    crate::optional_icons::CAT_LAPTOP,
+    crate::optional_icons::MENU_SCHEDULE,
 ];
 
 fn icons() -> &'static [Option<RgbaSurface>; 7] {

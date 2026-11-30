@@ -726,7 +726,6 @@ pub enum MenuAction {
     OpenHotkeyManager,
     OpenScheduleManager,
     OpenSkinManager,
-    SupportAuthor,
     AboutApp,
     ExitApp,
 }
@@ -885,13 +884,6 @@ pub fn build_popup_menu_items(
             icon: MenuIconKind::Skin,
             custom_text_color: Some(RgbColor::new(0xA0, 0x00, 0xD0)),
             has_separator_below: true,
-        },
-        PopupMenuItem {
-            action: MenuAction::SupportAuthor,
-            label: "支持快速启动(&Z)".to_string(),
-            icon: MenuIconKind::None,
-            custom_text_color: Some(RgbColor::new(0xFF, 0x00, 0x00)),
-            has_separator_below: false,
         },
         PopupMenuItem {
             action: MenuAction::AboutApp,

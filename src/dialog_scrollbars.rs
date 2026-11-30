@@ -50,13 +50,31 @@ unsafe fn sync(hwnd: HWND) {
             info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
             GetScrollInfo(hwnd, axis, &mut info);
             info.fMask |= SIF_DISABLENOSCROLL;
-            SetScrollInfo(bar, SB_CTL, &info, 1);
+            let mut previous: SCROLLINFO = mem::zeroed();
+            previous.cbSize = mem::size_of::<SCROLLINFO>() as u32;
+            previous.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            if GetScrollInfo(bar, SB_CTL, &mut previous) == 0
+                || (previous.nMin, previous.nMax, previous.nPage, previous.nPos)
+                    != (info.nMin, info.nMax, info.nPage, info.nPos)
+            {
+                SetScrollInfo(bar, SB_CTL, &info, 1);
+            }
             let (x,y,w,h) = if axis == SB_VERT {
                 (client.right, client.top, WIDTH, (client.bottom-client.top).max(1))
             } else {
                 (client.left, client.bottom, (client.right-client.left).max(1), WIDTH)
             };
-            SetWindowPos(bar, HWND_TOP, x,y,w,h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            // WM_PAINT 也会同步滚动条；状态不变时不能再次移动或要求重绘。
+            let mut bounds: RECT = mem::zeroed();
+            GetWindowRect(bar, &mut bounds);
+            if style & WS_CHILD != 0 {
+                MapWindowPoints(0, GetParent(hwnd), &mut bounds as *mut RECT as *mut POINT, 2);
+            }
+            if (bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top)
+                != (x, y, w, h) || GetWindowLongW(bar, GWL_STYLE) as u32 & WS_VISIBLE == 0
+            {
+                SetWindowPos(bar, 0, x,y,w,h, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+            }
         } else if GetWindowLongW(bar, GWL_STYLE) as u32 & WS_VISIBLE != 0 {
             ShowWindow(bar, SW_HIDE);
         }

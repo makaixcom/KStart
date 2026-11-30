@@ -10,6 +10,41 @@ pub use crate::surface::RgbaSurface;
 pub use crate::canvas::Canvas;
 pub use crate::file_icons::{extract_file_icon_32, load_custom_icon_16};
 
+#[cfg(test)]
+mod optional_resource_tests {
+    use super::*;
+    use crate::skin_parser::RgbColor;
+
+    #[test]
+    fn missing_empty_and_corrupt_icons_remain_transparent() {
+        let base = std::env::temp_dir().join(format!("kstart-optional-icons-{}-{}",
+            std::process::id(), std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&base).unwrap();
+        let missing = BuiltinIcons::load(&base);
+        assert!(missing.ctx_search.pixels().iter().all(|p| p[3] == 0));
+        assert!(missing.about_banner.pixels().iter().all(|p| p[3] == 0));
+        assert!(missing.group_search.pixels().iter().any(|p| p[3] != 0), "功能搜索入口应始终可见");
+        let icons = base.join("assets/icons");
+        fs::create_dir_all(&icons).unwrap();
+        fs::write(icons.join("ctx_search.png"), b"broken png").unwrap();
+        fs::write(icons.join("menu_options.png"), []).unwrap();
+        fs::write(icons.join("group_search.png"), b"broken png").unwrap();
+        let damaged = BuiltinIcons::load(&base);
+        assert!(damaged.ctx_search.pixels().iter().all(|p| p[3] == 0));
+        assert!(damaged.menu_options.pixels().iter().all(|p| p[3] == 0));
+        assert_eq!(damaged.group_search.pixels(), missing.group_search.pixels(),
+            "图标损坏也应使用内置搜索标识");
+        // 透明回退不改变背景像素，等同于跳过绘制。
+        let mut canvas = Canvas::new(32, 32);
+        canvas.fill_rect(0, 0, 32, 32, RgbColor::new(17, 83, 129));
+        let before = canvas.buffer.clone();
+        canvas.blit(&damaged.ctx_search, 0, 0);
+        assert_eq!(canvas.buffer, before);
+        fs::remove_dir_all(base).unwrap();
+    }
+}
+
 /// 按钮三态交互状态
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidgetState {
@@ -234,6 +269,30 @@ pub struct BuiltinIcons {
 }
 
 impl BuiltinIcons {
+    /// 搜索是功能入口，资源缺失时用内存生成的放大镜，避免出现不可见的可点击区域。
+    fn search_fallback() -> RgbaSurface {
+        let mut pixels = vec![[0; 4]; 16 * 16];
+        for y in 0..16 {
+            for x in 0..16 {
+                let mut covered = 0;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let px = x as f32 + (sx as f32 + 0.5) / 4.0;
+                        let py = y as f32 + (sy as f32 + 0.5) / 4.0;
+                        let radius = ((px - 6.0).powi(2) + (py - 6.0).powi(2)).sqrt();
+                        let along = ((px - 9.0) + (py - 9.0)).clamp(0.0, 8.0) / 2.0;
+                        let handle = ((px - 9.0 - along).powi(2)
+                            + (py - 9.0 - along).powi(2)).sqrt();
+                        if (radius - 4.0).abs() <= 0.8 || handle <= 1.0 {
+                            covered += 1;
+                        }
+                    }
+                }
+                pixels[y * 16 + x] = [36, 70, 100, (covered * 255 / 16) as u8];
+            }
+        }
+        RgbaSurface::from_pixels(16, 16, pixels)
+    }
     pub fn category_icon(&self, name: &str) -> &RgbaSurface {
         let key = match name {
             "cat_laptop" => "icons/small/Laptop.ico",
@@ -306,7 +365,12 @@ impl BuiltinIcons {
             folder_large: load_or_empty("folder_large", 32, 32),
             cat_laptop: load_or_empty("cat_laptop", 16, 16),
             cat_cube: load_or_empty("cat_cube", 16, 16),
-            group_search: load_or_empty("group_search", 16, 16),
+            group_search: RgbaSurface::load_file(&base_dir.join("icons/ui/group_search.png"))
+                .filter(|icon| icon.pixels().iter().any(|pixel| pixel[3] != 0))
+                .or_else(|| RgbaSurface::load_file(&icon_dir.join("group_search.png")))
+                .filter(|icon| icon.pixels().iter().any(|pixel| pixel[3] != 0))
+                .map(|icon| icon.resize_to(16, 16))
+                .unwrap_or_else(Self::search_fallback),
             menu_options: load_or_empty("menu_options", 16, 16),
             menu_hotkey: load_or_empty("menu_hotkey", 16, 16),
             menu_schedule: load_or_empty("menu_schedule", 16, 16),

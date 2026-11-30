@@ -1778,14 +1778,14 @@ unsafe fn draw(hwnd: HWND, s: &State, d: &DRAWITEMSTRUCT) {
             );
         }
         let bytes: &[u8] = match id {
-            ADD | FILE => include_bytes!("../assets/icons/ctx_add_file.png"),
-            DELETE => include_bytes!("../assets/icons/im_delete.png"),
-            MODIFY | CONVERT => include_bytes!("../assets/icons/im_edit.png"),
-            REMIND => include_bytes!("../assets/icons/im_schedule.png"),
-            FOLDER => include_bytes!("../assets/icons/ctx_add_dir.png"),
-            SYSTEM => include_bytes!("../assets/icons/ctx_add_sys.png"),
-            SHORTCUT => include_bytes!("../assets/icons/im_props.png"),
-            _ => include_bytes!("../assets/icons/menu_exit.png"),
+            ADD | FILE => crate::optional_icons::CTX_ADD_FILE,
+            DELETE => crate::optional_icons::IM_DELETE,
+            MODIFY | CONVERT => crate::optional_icons::IM_EDIT,
+            REMIND => crate::optional_icons::IM_SCHEDULE,
+            FOLDER => crate::optional_icons::CTX_ADD_DIR,
+            SYSTEM => crate::optional_icons::CTX_ADD_SYS,
+            SHORTCUT => crate::optional_icons::IM_PROPS,
+            _ => crate::optional_icons::MENU_EXIT,
         };
         if let Ok(image) = image::load_from_memory(bytes) {
             let image = image.to_rgba8();

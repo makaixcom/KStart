@@ -46,7 +46,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: 运行测试
-        run: cargo test --locked --target x86_64-pc-windows-msvc
+        # Shell 图标与 GDI 回归共享进程资源，串行运行避免并行时偶发提取失败。
+        run: cargo test --locked --target x86_64-pc-windows-msvc -- --test-threads=1
 
       - name: 编译 Windows x64 发行版
         run: cargo build --locked --release --target x86_64-pc-windows-msvc

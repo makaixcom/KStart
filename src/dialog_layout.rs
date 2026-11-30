@@ -196,7 +196,7 @@ unsafe fn arrange(hwnd: HWND, state: &Layout) {
         crate::skin_manager::arrange(hwnd, w, h, split);
     }
     move_control(state.grip, w - 15, h - 15, 15, 15);
-    InvalidateRect(hwnd, ptr::null(), 1);
+    InvalidateRect(hwnd, ptr::null(), 0);
 }
 
 unsafe extern "system" fn proc(
@@ -319,6 +319,35 @@ mod tests {
 
 /// 在窗口自身处理交互缩放，不修改系统“拖动时显示窗口内容”设置。
 pub unsafe fn install_live_resize(hwnd: HWND) {
+    // 页内控件与标签页是同级窗口。合成绘制时标签页必须在底层并裁掉同级控件区域，
+    // 否则不透明的标签页背景会盖住整个表单。
+    unsafe extern "system" fn prepare_tab(child: HWND, _: LPARAM) -> i32 {
+        let mut class = [0u16; 32];
+        let len = GetClassNameW(child, class.as_mut_ptr(), 32);
+        if String::from_utf16_lossy(&class[..len.max(0) as usize]) == "SysTabControl32" {
+            SetWindowLongW(child, GWL_STYLE,
+                (GetWindowLongW(child, GWL_STYLE) as u32 | WS_CLIPSIBLINGS) as i32);
+            SetWindowPos(child, HWND_BOTTOM, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        1
+    }
+    EnumChildWindows(hwnd, Some(prepare_tab), 0);
+    // 与添加栏目一致：有标题栏的弹窗统一使用标准系统关闭按钮。
+    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+    if style & WS_CAPTION == WS_CAPTION {
+        let size = client(hwnd);
+        // 原生控件弹窗不统一强加 WS_EX_COMPOSITED；部分主题控件会因此持续重绘。
+        // 需要合成图片的窗口（关于）在创建控件前单独启用。
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & !WS_EX_TOOLWINDOW;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style as i32);
+        let style = style | WS_CLIPCHILDREN;
+        SetWindowLongW(hwnd, GWL_STYLE, style as i32);
+        let mut bounds = RECT { right: size.right, bottom: size.bottom, ..mem::zeroed() };
+        AdjustWindowRectEx(&mut bounds, style, 0, ex_style);
+        SetWindowPos(hwnd, 0, 0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     SetWindowSubclass(hwnd,Some(live_resize_proc),0x4b534c,0);
 }
 unsafe extern "system" fn live_resize_proc(
@@ -330,12 +359,12 @@ unsafe extern "system" fn live_resize_proc(
         SetWindowPos(hwnd,0,bounds.left,bounds.top,
             (bounds.right-bounds.left).max(1),(bounds.bottom-bounds.top).max(1),
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
-        RedrawWindow(hwnd,ptr::null(),0,RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        RedrawWindow(hwnd,ptr::null(),0,RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         return 1;
     }
     let result=DefSubclassProc(hwnd,msg,wp,lp);
     if msg==WM_SIZE && wp!=SIZE_MINIMIZED as usize {
-        RedrawWindow(hwnd,ptr::null(),0,RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        RedrawWindow(hwnd,ptr::null(),0,RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
     result
 }

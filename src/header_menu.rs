@@ -1061,6 +1061,67 @@ mod tests {
             ShowWindow(owner, SW_SHOWNORMAL);
             drain();
             capture(owner, &shots.join("search-buttons.png"));
+            // 按用户示例：多选后从另一项开始拖动，也只移动首个选中的 MyHash64。
+            let (original_items, original_settings, source_point, target_point) = APP_STATE.with(|cell| {
+                let mut guard = cell.try_borrow_mut().unwrap();
+                let app = guard.as_mut().unwrap();
+                let original_items = app.categories[0].groups[0].items.clone();
+                let original_settings = app.user_cfg.advanced.clone();
+                let template = original_items[0].clone();
+                app.categories[0].groups[0].items = ["VSCode", "Obsidian", "Hoppscotch", "notepad++",
+                    "PixPin", "Tabby", "meatshell", "Fiddler", "Navicat", "MyHash64", "Typora", "ProxyLane"]
+                    .into_iter().map(|name| {
+                        let mut item = template.clone(); item.id = name.into(); item.name = name.into(); item
+                    }).collect();
+                app.user_cfg.advanced.set(Key::Horizontal, "1".into());
+                app.user_cfg.advanced.set(Key::LargeIcons, "0".into());
+                app.user_cfg.advanced.set(Key::HideTitle, "0".into());
+                app.user_cfg.advanced.spacing[0] = 140;
+                app.selected_shortcuts.extend([9, 10]);
+                let cells = compute_visible_shortcut_rects(&app.skin_cfg, w, h, &app.categories[0], &app.user_cfg.advanced, 0);
+                let source = cells.iter().find(|cell| cell.0 == 10).unwrap();
+                let target = cells.iter().find(|cell| cell.0 == 5).unwrap();
+                (original_items, original_settings, (source.1 + 5, source.2 + 5), (target.1 + target.3 - 4, target.2 + 5))
+            });
+            mouse(owner, WM_LBUTTONDOWN, source_point.0, source_point.1);
+            mouse(owner, WM_MOUSEMOVE, target_point.0, target_point.1);
+            APP_STATE.with(|cell| assert_eq!(cell.try_borrow().unwrap().as_ref().unwrap().drag_source.as_ref().unwrap().name, "MyHash64"));
+            capture(owner, &shots.join("insert-before-tabby.png"));
+            mouse(owner, WM_LBUTTONUP, target_point.0, target_point.1);
+            APP_STATE.with(|cell| {
+                let guard = cell.try_borrow().unwrap();
+                let app = guard.as_ref().unwrap();
+                let names: Vec<_> = app.categories[0].groups[0].items.iter().map(|item| item.name.as_str()).collect();
+                assert_eq!(names, ["VSCode", "Obsidian", "Hoppscotch", "notepad++", "PixPin", "MyHash64",
+                    "Tabby", "meatshell", "Fiddler", "Navicat", "Typora", "ProxyLane"]);
+                assert!(app.dragging_shortcut.is_none());
+                assert!(app.selected_shortcuts.is_empty());
+                assert_eq!(app.hover_target, HitTarget::None, "松开后立即隐藏图标边框");
+            });
+            capture(owner, &shots.join("insert-after-release.png"));
+            mouse(owner, WM_RBUTTONUP, target_point.0, target_point.1);
+            APP_STATE.with(|cell| assert!(cell.try_borrow().unwrap().as_ref().unwrap().selected_shortcuts.is_empty()));
+            crate::popup::dismiss(owner);
+            let edit = APP_STATE.with(|cell| {
+                let guard = cell.try_borrow().unwrap();
+                guard.as_ref().unwrap().make_edit_shortcut_modal(0, 0, 5).unwrap()
+            });
+            crate::show_centered_modal(edit);
+            APP_STATE.with(|cell| {
+                let guard = cell.try_borrow().unwrap();
+                let app = guard.as_ref().unwrap();
+                assert_eq!(app.hover_target, HitTarget::None);
+                assert!(app.selected_shortcuts.is_empty());
+            });
+            crate::close_modal_window();
+            APP_STATE.with(|cell| {
+                let mut guard = cell.try_borrow_mut().unwrap();
+                let app = guard.as_mut().unwrap();
+                app.categories[0].groups[0].items = original_items;
+                app.user_cfg.advanced = original_settings;
+                app.popup_menu = ActivePopupMenu::None;
+                app.persist_data();
+            });
             // 拖动悬停 1.5 秒后激活，松手前不写数据；切换后仍移动原图标。
             let (icon_x, icon_y) = APP_STATE.with(|cell| {
                 let guard = cell.try_borrow().unwrap();

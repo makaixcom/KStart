@@ -645,7 +645,7 @@ pub unsafe fn draw_picker_icon(draw:&windows_sys::Win32::UI::Controls::DRAWITEMS
     }else{
         static ICON:std::sync::OnceLock<Option<crate::skin_assets::RgbaSurface>>=std::sync::OnceLock::new();
         if let Some(icon)=ICON.get_or_init(||{
-            let image=image::load_from_memory(include_bytes!("../assets/icons/ctx_add_file.png")).ok()?.to_rgba8();
+            let image=image::load_from_memory(crate::optional_icons::CTX_ADD_FILE).ok()?.to_rgba8();
             Some(crate::skin_assets::RgbaSurface::from_pixels(image.width(),image.height(),image.pixels().map(|p|p.0).collect()))
         }) {
             let color=crate::advanced_style::PAGE;

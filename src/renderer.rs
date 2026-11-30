@@ -223,7 +223,6 @@ pub enum HitTarget {
 
     /// 关于快速启动窗口控件
     AboutLink(usize),
-    AboutSupportLink,
     AboutClose,
 }
 
@@ -490,6 +489,84 @@ mod spacing_tests {
     use super::*;
 
     #[test]
+    fn shortcut_feedback_matches_hover_and_insertion_cells() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let skin = root.join("skin/LiveMessenger(搜索版)");
+        let cfg = SkinConfig::load_from_ini(&skin.join("Setup.ini")).unwrap();
+        let assets = SkinAssets::load(&skin, &cfg).unwrap();
+        let builtin = BuiltinIcons::load(root);
+        let categories = crate::model::AppDataStore::default_store()
+            .build_runtime_tree(root, &Default::default(), &Default::default());
+        let empty = HashSet::new();
+        let selected = HashSet::from([0, 1]);
+        for (mode, large, hidden, right) in [
+            (0, false, false, false), (1, false, true, false),
+            (2, true, false, false), (3, true, true, false), (4, true, false, true),
+        ] {
+            let mut user = UserConfig::default();
+            user.advanced.set(Setting::LargeIcons, large.to_string());
+            user.advanced.set(Setting::HideTitle, hidden.to_string());
+            user.advanced.set(Setting::TitleRight, right.to_string());
+            user.advanced.set(Setting::Horizontal, "1".into());
+            user.advanced.spacing[mode] = 173;
+            let mut state = RenderState {
+                win_w: 441, win_h: 842, skin_cfg: &cfg, skin_assets: &assets,
+                builtin_icons: &builtin, user_cfg: &user, categories: &categories,
+                active_category: 0, hover_target: HitTarget::None,
+                down_target: HitTarget::None, time_string: "", search_query: "",
+                list_background: None, shortcut_scroll: 0, volume_level: None,
+                tooltip: None, popup_menu: ActivePopupMenu::None, menu_scroll: 0,
+                skins: &[], active_skin_index: 0, selected_skin_index: 0,
+                dragging_shortcut: None, drag_source: None, marquee_rect: None,
+                selected_shortcuts: &empty,
+            };
+            let mut baseline = Canvas::new(441, 842);
+            let (baseline_texts, _) = render_main_frame(&state, &mut baseline);
+            state.selected_shortcuts = &selected;
+            let mut canvas = Canvas::new(441, 842);
+            let (texts, _) = render_main_frame(&state, &mut canvas);
+            assert_eq!(baseline.buffer, canvas.buffer, "选中集合不应改变底色");
+            assert_eq!(texts.iter().map(|t| t.color).collect::<Vec<_>>(),
+                baseline_texts.iter().map(|t| t.color).collect::<Vec<_>>(), "选中不应改变文字颜色");
+            let cells = compute_visible_shortcut_rects(&cfg, 441, 842, &categories[0], &user.advanced, 0);
+            let (_, sx, sy, sw, _) = cells[0];
+            let icon = if large { 32 } else { 16 };
+            let icon_x = if large && !right { sx - 2 + (sw - icon) / 2 } else { sx };
+            state.hover_target = HitTarget::ShortcutItem(0);
+            render_main_frame(&state, &mut canvas);
+            let mut changed = 0;
+            for (offset, (&before, &after)) in baseline.buffer.iter().zip(&canvas.buffer).enumerate() {
+                if before != after {
+                    let (x, y) = (offset as i32 % 441, offset as i32 / 441);
+                    assert!((icon_x - 2..icon_x + icon + 2).contains(&x)
+                        && (sy - 2..sy + icon + 2).contains(&y), "悬停只影响图标边框");
+                    changed += 1;
+                }
+            }
+            assert!(changed > 0);
+            let (_, tx, ty, width, height) = cells[1];
+            state.hover_target = HitTarget::None;
+            state.drag_source = Some(&categories[0].groups[0].items[0]);
+            state.dragging_shortcut = Some((0, tx + width - 3, ty + 4));
+            render_main_frame(&state, &mut canvas);
+            assert_eq!(canvas.buffer[((sy - 2) * 441 + icon_x - 2) as usize],
+                RgbColor::new(160, 210, 245).to_bgra_u32(), "拖动期间源图标边框必须保留");
+            let blue = RgbColor::new(0, 160, 255).to_bgra_u32();
+            for offset in 0..height {
+                if offset % 4 < 2 {
+                    assert_eq!(canvas.buffer[((ty - 2 + offset) * 441 + tx - 2 + width - 1) as usize],
+                        blue, "目标框必须覆盖完整格子宽度");
+                }
+            }
+            assert_eq!(hit_test_main(tx + width - 3, ty + 4, 441, 842, &cfg, &assets,
+                &categories, 0, &user.advanced, 0), HitTarget::ShortcutItem(1));
+            state.dragging_shortcut = None;
+            render_main_frame(&state, &mut canvas);
+            assert_eq!(baseline.buffer, canvas.buffer, "松开后不保留虚线或底色");
+        }
+    }
+
+    #[test]
     fn skin_container_and_group_edges_survive_category_selection_and_resize() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let skin = root.join("skin/LiveMessenger(搜索版)");
@@ -540,6 +617,22 @@ mod spacing_tests {
                 }
                 assert_eq!(pixel(200, height - 64), white, "底部不能出现额外描边");
                 assert_eq!(pixel(200, height - 63), border, "保留皮肤底边框");
+                let mut hidden_user = user.clone();
+                hidden_user.advanced.set(Setting::HideSearchButton, "1".into());
+                let hidden_state = RenderState { user_cfg: &hidden_user, ..state };
+                let mut hidden = Canvas::new(width, height);
+                render_main_frame(&hidden_state, &mut hidden);
+                for group in 0..2 {
+                    let (x, y, _, _) = get_group_bar_rect(&cfg, width, height, 2, 0, group);
+                    let changed = (0..16).any(|dy| (0..16).any(|dx| {
+                        let offset = ((y + 2 + dy) * width + x + 4 + dx) as usize;
+                        canvas.buffer[offset] != hidden.buffer[offset]
+                    }));
+                    assert_eq!(changed, group == 0, "只在激活栏目绘制搜索按钮");
+                    assert_eq!(hit_test_main(x + 10, y + 10, width, height, &cfg, &assets,
+                        &categories, active, &hidden_user.advanced, 0), HitTarget::GroupBar(group),
+                        "隐藏后不能保留搜索命中区");
+                }
             }
         }
     }
@@ -628,7 +721,7 @@ mod spacing_tests {
                     for width in [120, 350, 700, 350] {
                         let grid = shortcut_grid(&cfg, width, 600, &cat, &settings).unwrap();
                         assert_eq!(grid.column_width, settings.spacing[mode] as i32);
-                        assert_eq!(grid.hit_width, settings.spacing[mode] as i32 - 6);
+                        assert_eq!(grid.hit_width, settings.spacing[mode] as i32);
                         assert_eq!(grid.cols, if horizontal {
                             ((width - 8) / settings.spacing[mode] as i32).max(1) as usize
                         } else { 1 });
@@ -699,7 +792,7 @@ pub fn shortcut_grid(cfg: &SkinConfig, w: i32, h: i32, cat: &CategoryTab, settin
     }
     // 间距设置决定固定列宽，窗口缩放只改变列数，不摊分剩余宽度。
     let column_width = spacing;
-    let hit_width = (column_width - 6).max(icon + 4);
+    let hit_width = column_width;
     Some(ShortcutGrid {
         left, top, bottom, count, cols, rows, column_width, hit_width,
         row_height, max_scroll: count.div_ceil(cols).saturating_sub(rows),
@@ -790,7 +883,8 @@ pub fn hit_test_main(
                 let (gx, gy, gw, gh) =
                     get_group_bar_rect(cfg, win_w, win_h, total_groups, active_grp, g);
                 if in_rect(gx, gy, gw, gh) {
-                    if g == active_grp && in_rect(gx + 2, gy + 1, 20, gh - 2) { return HitTarget::GroupSearch(g); }
+                    if g == active_grp && !settings.enabled(Setting::HideSearchButton)
+                        && in_rect(gx + 2, gy + 1, 20, gh - 2) { return HitTarget::GroupSearch(g); }
                     return HitTarget::GroupBar(g);
                 }
             }
@@ -964,9 +1058,6 @@ pub fn hit_test_modal(
             }
             if my < 24 {
                 return HitTarget::ModalTitleDrag;
-            }
-            if in_rect(14, 400, 190, 20) {
-                return HitTarget::AboutSupportLink;
             }
             for l_idx in 0..3 {
                 let ly = 114 + (l_idx as i32) * 24;
@@ -1171,7 +1262,9 @@ pub fn render_main_frame(
                 let src_h = 20.min(assets.group_bar.height);
                 canvas.blit_horizontal_3slice(&assets.group_bar, src_y, src_h, 2, gx, gy, gw, gh);
 
-                if g_idx == active_grp { canvas.blit(&builtin.group_search, gx + 4, gy + 2); }
+                if g_idx == active_grp && !settings.enabled(Setting::HideSearchButton) {
+                    canvas.blit(&builtin.group_search, gx + 4, gy + 2);
+                }
 
                 texts.push(TextDrawCmd {
                     text: grp.title.clone(),
@@ -1194,7 +1287,10 @@ pub fn render_main_frame(
                 let rects = compute_visible_shortcut_rects(cfg, w, h, cat, settings, state.shortcut_scroll);
                 let icon_size = if settings.enabled(Setting::LargeIcons) { 32 } else { 16 };
                 let show_title = !settings.enabled(Setting::HideTitle);
-                for (orig_idx, cell_x, icon_y, hw, _hit_height) in rects {
+                let drag_target = state.dragging_shortcut.map(|(_, mx, my)| hit_test_main(
+                    mx, my, w, h, cfg, assets, state.categories, state.active_category,
+                    &state.user_cfg.advanced, state.shortcut_scroll));
+                for (orig_idx, cell_x, icon_y, hw, hit_height) in rects {
                     let Some(item) = group.items.get(orig_idx) else {
                         continue;
                     };
@@ -1204,43 +1300,31 @@ pub fn render_main_frame(
                     let text_x = if below { cell_x - 2 } else { icon_x + icon_size + 4 };
                     let text_top = if below { icon_y + icon_size + 4 } else { icon_y + (icon_size - 14) / 2 };
                     let text_width = if below { hw } else { (hw - icon_size - 6).max(0) };
-                    let is_selected = state.selected_shortcuts.contains(&orig_idx);
-                    let is_hover = state.hover_target == HitTarget::ShortcutItem(orig_idx);
-                    let is_being_dragged = state.drag_source.is_some_and(|source| source.id == item.id);
-
-                    // 1:1 复刻截图 5 的选中高亮样式：
-                    // 图标框 #0A246A 1px 边框 + #B2BAD0 底色；文字背景填充 #0A246A + 纯白文字 #FFFFFF
-                    if is_selected {
-                        canvas.fill_rect(
-                            icon_x - 2,
-                            icon_y - 2,
-                            icon_size + 4,
-                            icon_size + 4,
-                            RgbColor::new(0xB2, 0xBA, 0xD0),
-                        );
-                        canvas.stroke_rect(
-                            icon_x - 2,
-                            icon_y - 2,
-                            icon_size + 4,
-                            icon_size + 4,
-                            RgbColor::new(0x0A, 0x24, 0x6A),
-                        );
-                        if show_title {
-                            let highlight_width = (estimate_text_px_width(&item.name) + 4).min(text_width);
-                            canvas.fill_rect(if below { text_x + (text_width - highlight_width) / 2 } else { text_x - 1 }, text_top,
-                                highlight_width, 15,
-                                RgbColor::new(0x0A, 0x24, 0x6A));
-                        }
-                    } else if is_hover || is_being_dragged {
-                        canvas.stroke_rect(
-                            icon_x - 2,
-                            icon_y - 2,
-                            icon_size + 4,
-                            icon_size + 4,
-                            cfg.menu_colors.item_border_color,
-                        );
+                    let is_hover = state.hover_target == HitTarget::ShortcutItem(orig_idx)
+                        && state.dragging_shortcut.is_none()
+                        && state.popup_menu == ActivePopupMenu::None;
+                    let is_drag_source = state.dragging_shortcut.is_some_and(|(index, _, _)| {
+                        state.drag_source.map_or(index == orig_idx, |source| source.id == item.id)
+                    });
+                    let is_pressed = state.down_target == HitTarget::ShortcutItem(orig_idx)
+                        && state.dragging_shortcut.is_none()
+                        && state.popup_menu == ActivePopupMenu::None;
+                    // 悬停、按住和拖动源只描浅蓝色边框，不绘制选中底色或改变文字颜色。
+                    if is_hover || is_drag_source || is_pressed {
+                        canvas.stroke_rect(icon_x - 2, icon_y - 2, icon_size + 4, icon_size + 4,
+                            RgbColor::new(160, 210, 245));
                     }
-
+                    if state.marquee_rect.is_some() && state.selected_shortcuts.contains(&orig_idx) {
+                        canvas.stroke_dashed_rect(cell_x - 2, icon_y - 2, hw, hit_height,
+                            RgbColor::new(0, 160, 255));
+                    }
+                    if drag_target == Some(HitTarget::ShortcutItem(orig_idx))
+                        && !state.drag_source.is_some_and(|source| source.id == item.id)
+                    {
+                        // 虚线标记插入目标，边界与点击和框选的格子边界完全一致。
+                        canvas.stroke_dashed_rect(cell_x - 2, icon_y - 2, hw, hit_height,
+                            RgbColor::new(0, 160, 255));
+                    }
                     if let Some(custom_ico) = &item.custom_icon_16 {
                         let icon = custom_ico.resize_to(icon_size as u32, icon_size as u32);
                         canvas.blit(&icon, icon_x, icon_y);
@@ -1256,9 +1340,7 @@ pub fn render_main_frame(
                         y: text_top,
                         w: text_width,
                         h: 15,
-                        color: if is_selected {
-                            RgbColor::new(255, 255, 255)
-                        } else {
+                        color: {
                             if item.use_default_color { crate::advanced::color(settings.text(Setting::DefaultColor)).unwrap_or(RgbColor::new(0,0,0)) }
                             else { item.text_color }
                         },
@@ -1383,52 +1465,6 @@ pub fn render_main_frame(
     }
 
     let mut text_clip_layers = Vec::new();
-    // 拖动预览覆盖分类标签及其他主界面控件，切换目标时仍显示来源图标。
-    if state.dragging_shortcut.is_some() {
-        if let Some(cat)=state.categories.get(state.active_category) {
-            let active_grp=cat.active_group_index.min(cat.groups.len().saturating_sub(1));
-            let settings=&state.user_cfg.advanced;
-            let local_settings = cat.groups.get(active_grp).map_or_else(||settings.clone(),|group|group.view.settings(settings));
-            let settings = &local_settings;
-            let icon_size = if settings.enabled(Setting::LargeIcons) {32} else {16};
-            let show_title = !settings.enabled(Setting::HideTitle);
-                // 拖拽预览直接绘制图标和名称，蓝色虚线框不填充背景。
-                if let Some((drag_idx, dmx, dmy)) = state.dragging_shortcut {
-                    if let Some(item) = state.drag_source.or_else(|| cat.groups.get(active_grp).and_then(|group|group.items.get(drag_idx))) {
-                        let (_, _, _, preview_w, preview_h) = compute_visible_shortcut_rects(
-                            cfg, w, h, cat, settings, state.shortcut_scroll,
-                        ).into_iter().find(|(idx, ..)| *idx == drag_idx)
-                            .unwrap_or((drag_idx, 0, 0, 120, icon_size + 4));
-                        let x = dmx - 8;
-                        let y = dmy - 8;
-                        let below = icon_size == 32 && !settings.enabled(Setting::TitleRight);
-                        let icon_x = if below { x + (preview_w - icon_size) / 2 } else { x + 2 };
-                        let icon_y = y + 2;
-                        canvas.stroke_dashed_rect(x, y, preview_w, preview_h, RgbColor::new(0, 160, 255));
-                        if let Some(icon) = item.custom_icon_16.as_ref().or_else(|| builtin.app_icons.get(&item.icon_key)) {
-                            canvas.blit(&icon.resize_to(icon_size as u32, icon_size as u32), icon_x, icon_y);
-                        }
-                        if show_title {
-                            texts.push(TextDrawCmd {
-                                text: item.name.clone(),
-                                x: if below { x + 2 } else { icon_x + icon_size + 4 },
-                                y: if below { icon_y + icon_size + 4 } else { icon_y + (icon_size - 14) / 2 },
-                                w: if below { preview_w - 4 } else { (preview_w - icon_size - 8).max(0) },
-                                h: 15,
-                                color: if item.use_default_color {
-                                    crate::advanced::color(settings.text(Setting::DefaultColor)).unwrap_or(RgbColor::new(0, 0, 0))
-                                } else { item.text_color },
-                                bold: false,
-                                align: if below { TextAlign::Center } else { TextAlign::Left },
-                                mnemonic: false,
-                                multiline: false,
-                                font_slot: Some(0),
-                            });
-                        }
-                    }
-                }
-        }
-    }
     if let Some((x, y, label)) = state.tooltip {
         let lines: Vec<&str> = label.split('\n').collect();
         let width = (lines.iter().map(|line| estimate_text_px_width(line)).max().unwrap_or(0) + 24)
@@ -2167,23 +2203,10 @@ fn render_about_dialog(
         font_slot: None,
     });
 
-    // 5. 底部分隔线、红色链接与检查升级/关闭按钮
+    // 5. 底部分隔线与关闭按钮
     canvas.draw_hline(1, dw - 2, 383, RgbColor::new(0xA0, 0xA0, 0xA0));
     canvas.draw_hline(1, dw - 2, 384, RgbColor::new(255, 255, 255));
 
-    texts.push(TextDrawCmd {
-        text: "点击这里,支持快速启动的发展".to_string(),
-        x: 15,
-        y: 400,
-        w: 220,
-        h: 18,
-        color: RgbColor::new(0xFF, 0x00, 0x00),
-        bold: false,
-        align: TextAlign::Left,
-        mnemonic: false,
-        multiline: false,
-        font_slot: None,
-    });
 
     draw_classic_button(
         canvas,

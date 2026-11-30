@@ -56,22 +56,22 @@ const FILTERS: &[&str] = &[
 const ICONS: [(i32, &[u8], &str); 4] = [
     (
         FILE,
-        include_bytes!("../assets/icons/ctx_add_file.png"),
+        crate::optional_icons::CTX_ADD_FILE,
         "添加文件",
     ),
     (
         FOLDER,
-        include_bytes!("../assets/icons/ctx_add_dir.png"),
+        crate::optional_icons::CTX_ADD_DIR,
         "添加文件夹",
     ),
     (
         SYSTEM,
-        include_bytes!("../assets/icons/ctx_add_sys.png"),
+        crate::optional_icons::CTX_ADD_SYS,
         "系统功能",
     ),
     (
         TEXT,
-        include_bytes!("../assets/icons/im_edit.png"),
+        crate::optional_icons::IM_EDIT,
         "热键输出文本",
     ),
 ];
@@ -1282,6 +1282,8 @@ unsafe extern "system" fn dialog_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    #[cfg(test)]
+    if message == WM_TIMER && crate::dialog_tests::step(hwnd, wparam) { return 1; }
     if message == WM_INITDIALOG {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, lparam);
     }
@@ -1353,6 +1355,8 @@ unsafe extern "system" fn dialog_proc(
         };
         drop(state);
         crate::dialog_layout::install(hwnd, false);
+        #[cfg(test)]
+        crate::dialog_tests::arm(hwnd);
         return result;
     }
     let id = wparam as u16 as i32;

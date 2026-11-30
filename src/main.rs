@@ -7,6 +7,9 @@
 //! - 四大自绘弹出菜单（主菜单、皮肤快捷菜单、内容区空白右键菜单、快捷方式图标 12 项右键菜单）
 
 mod about_dialog;
+mod optional_icons {
+    include!(concat!(env!("OUT_DIR"), "/optional_icons.rs"));
+}
 mod advanced;
 mod advanced_dialog;
 mod color_picker;
@@ -635,6 +638,8 @@ fn show_centered_modal(modal: ActiveModal) {
                 app.modal = modal;
                 app.modal_is_native = use_native;
                 app.modal_hover_target = HitTarget::None;
+                app.hover_target = HitTarget::None;
+                app.down_target = HitTarget::None;
                 owner_hwnd = app.main_hwnd;
             }
         }
@@ -1369,7 +1374,7 @@ fn handle_main_menu_action(app: &mut AppState, action: MenuAction) -> Option<Act
             app.popup_menu = ActivePopupMenu::None;
             Some(ActiveModal::SkinManager)
         }
-        MenuAction::AboutApp | MenuAction::SupportAuthor => {
+        MenuAction::AboutApp => {
             app.popup_menu = ActivePopupMenu::None;
             Some(ActiveModal::About)
         }
@@ -1685,7 +1690,6 @@ unsafe fn apply_cursor_for_hit(target: HitTarget) {
         | HitTarget::EditScOk
         | HitTarget::EditScCancel
         | HitTarget::AboutLink(_)
-        | HitTarget::AboutSupportLink
         | HitTarget::AboutClose => IDC_HAND,
         HitTarget::SearchBox
         | HitTarget::EditScField(_) => IDC_IBEAM,
@@ -2396,6 +2400,7 @@ unsafe extern "system" fn main_wnd_proc(
 
                         if app.dragging_shortcut.take().is_some() {
                             app.down_target = HitTarget::None;
+                            app.hover_target = HitTarget::None;
                             shortcut_drag::finish(app, up_target);
                             InvalidateRect(hwnd, ptr::null(), 0);
                             return;
@@ -2534,8 +2539,8 @@ unsafe extern "system" fn main_wnd_proc(
                                     }
                                 }
                                 HitTarget::ShortcutItem(item_idx) => {
+                                    app.hover_target = HitTarget::None;
                                     app.selected_shortcuts.clear();
-                                    app.selected_shortcuts.insert(item_idx);
                                     if let Some(cat) = app.categories.get(app.active_category) {
                                         let grp_idx = cat
                                             .active_group_index
@@ -2810,7 +2815,6 @@ unsafe extern "system" fn main_wnd_proc(
                             if let HitTarget::ShortcutItem(idx) = target {
                                 if !app.selected_shortcuts.contains(&idx) {
                                     app.selected_shortcuts.clear();
-                                    app.selected_shortcuts.insert(idx);
                                 }
                                 app.popup_menu = ActivePopupMenu::ItemMenu {
                                     x: mx,
@@ -3440,14 +3444,6 @@ unsafe extern "system" fn modal_wnd_proc(
                                 };
                                 launch_target_url_or_path(url, "", "", hwnd);
                             }
-                            HitTarget::AboutSupportLink => {
-                                launch_target_url_or_path(
-                                    "http://www.makaix.com",
-                                    "",
-                                    "",
-                                    hwnd,
-                                );
-                            }
                             _ => {}
                         }
                     }
@@ -3689,7 +3685,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
             advanced_style::erase_background(hwnd, wparam as HDC);
             1
         }
-        WM_CTLCOLORSTATIC => {
+        WM_CTLCOLORSTATIC | windows_sys::Win32::UI::WindowsAndMessaging::WM_CTLCOLORBTN => {
             advanced_style::static_color(wparam as HDC) as LRESULT
         }
 
@@ -3777,11 +3773,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                 EndPaint(hwnd, &ps);
                 return 0;
             }
-            // 标签页覆盖父窗口绘制区域，预览由独立子控件负责刷新。
-            for id in [native_dialogs::ID_EDIT_ICON_PREVIEW, native_dialogs::ID_EDIT_PICK_ICON] {
-                let preview = GetDlgItem(hwnd, id);
-                if preview != 0 { InvalidateRect(preview, ptr::null(), 1); }
-            }
+            // 子控件自行绘制。父窗口绘制期间再次使子控件失效会与合成绘制形成循环。
             APP_STATE.with(|cell| {
                 if let Ok(guard) = cell.try_borrow() {
                     if let Some(app) = guard.as_ref() {
@@ -4177,7 +4169,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                             Some(guard.as_ref()?.base_dir.clone())
                         });
                         if let Some(base) = base { native_dialogs::normalize_edit_paths(hwnd, &base); }
-                        InvalidateRect(hwnd, ptr::null(), 1);
+                        native_dialogs::refresh_edit_icons(hwnd);
                     }
                 }
                 DeferredDialogRequest::EditPickDir => {
@@ -4217,7 +4209,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                             Some(guard.as_ref()?.base_dir.clone())
                         });
                         if let Some(base) = base { native_dialogs::normalize_edit_paths(hwnd, &base); }
-                        InvalidateRect(hwnd, ptr::null(), 1);
+                        native_dialogs::refresh_edit_icons(hwnd);
                     }
                 }
                 DeferredDialogRequest::EditPickIcon => {
@@ -4248,7 +4240,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                                     }
                                 }
                             });
-                            InvalidateRect(hwnd, ptr::null(), 1);
+                            native_dialogs::refresh_edit_icons(hwnd);
                         }
                     }
                 }

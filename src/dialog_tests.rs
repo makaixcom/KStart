@@ -33,6 +33,37 @@ pub(crate) unsafe fn menu_window() -> HWND {
 
 type Step = Box<dyn FnOnce(HWND)>;
 
+/// 必须运行消息循环：仅 PrintWindow 截图无法发现空闲时的重绘死循环。
+pub(crate) unsafe fn assert_paint_settles(hwnd: HWND, name: &str) {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    unsafe extern "system" fn count_paint(
+        hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, data: usize,
+    ) -> LRESULT {
+        if msg == WM_PAINT {
+            let count = &*(data as *const Cell<usize>);
+            count.set(count.get() + 1);
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+    let count = Cell::new(0usize);
+    let id = 0x4b535041;
+    SetWindowSubclass(hwnd, Some(count_paint), id, &count as *const _ as usize);
+    RedrawWindow(hwnd, ptr::null(), 0, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    let deadline = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < deadline && count.get() < 200 {
+        let mut message: MSG = std::mem::zeroed();
+        if PeekMessageW(&mut message, 0, 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    RemoveWindowSubclass(hwnd, Some(count_paint), id);
+    eprintln!("{name}: 空闲 350ms 内父窗口绘制 {} 次", count.get());
+    assert!(count.get() < 20, "{name}: 空闲窗口反复重绘，疑似闪烁循环（{} 次）", count.get());
+}
+
 #[test]
 fn native_controls_and_editing_when_requested() {
     let Some(base) = std::env::var_os("KSTART_NATIVE_UI_BASE") else { return; };
@@ -56,6 +87,14 @@ fn native_controls_and_editing_when_requested() {
             lpszClassName: class.as_ptr(),
             ..std::mem::zeroed()
         });
+        let modal_class = to_wide(MODAL_CLASS_NAME);
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(modal_wnd_proc),
+            hInstance: GetModuleHandleW(ptr::null()),
+            hCursor: LoadCursorW(0, IDC_ARROW),
+            lpszClassName: modal_class.as_ptr(),
+            ..std::mem::zeroed()
+        });
         for (name, modal, input) in [
             ("about", ActiveModal::About, 1703),
             ("shortcut", edit, native_dialogs::ID_EDIT_TITLE),
@@ -63,11 +102,19 @@ fn native_controls_and_editing_when_requested() {
             ("categories", ActiveModal::CategoryManager {
                 selected_idx: 0, renaming: false, rename_buf: String::new(),
             }, native_dialogs::ID_CAT_RENAME_EDIT),
+            ("skins", ActiveModal::SkinManager, 0),
+            ("columns", ActiveModal::ColumnSort { selected_idx: 0, dragging_idx: None }, 0),
+            ("search", ActiveModal::Search(SearchDialogState::new("程序".into())), 0),
         ] {
             show_centered_modal(modal);
             let hwnd = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
             assert_ne!(hwnd, 0);
+            assert_paint_settles(hwnd, name);
             assert_ne!(GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION, 0);
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            assert_eq!(ex_style & WS_EX_TOOLWINDOW, 0, "{name}: 使用添加栏目的标准标题栏");
+            assert_eq!(ex_style & WS_EX_COMPOSITED != 0, name == "about",
+                "{name}: 仅插画窗口启用整窗合成，不能强加给所有原生控件");
             if input != 0 {
                 let edit = GetDlgItem(hwnd, input);
                 let mut class = [0u16; 32];
@@ -122,12 +169,58 @@ fn native_controls_and_editing_when_requested() {
             if name == "settings" {
                 for page in 0..advanced::PAGES.len() {
                     advanced_dialog::select_page(hwnd, page);
+                    assert_paint_settles(hwnd, &format!("settings-{page}"));
                     RedrawWindow(hwnd, ptr::null(), 0, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_ERASE);
                     capture(hwnd, &shots.join(format!("settings-{page}.png")));
                 }
             }
+            if name == "shortcut" {
+                for index in [1, 0] {
+                    SendMessageW(GetDlgItem(hwnd, native_dialogs::ID_EDIT_TAB), TCM_SETCURSEL, index, 0);
+                    let header = NMHDR { hwndFrom: GetDlgItem(hwnd, native_dialogs::ID_EDIT_TAB),
+                        idFrom: native_dialogs::ID_EDIT_TAB as usize, code: TCN_SELCHANGE };
+                    SendMessageW(hwnd, WM_NOTIFY, header.idFrom, &header as *const _ as LPARAM);
+                    assert_paint_settles(hwnd, &format!("shortcut-tab-{index}"));
+                    capture(hwnd, &shots.join(format!("shortcut-tab-{index}.png")));
+                }
+                APP_STATE.with(|cell| {
+                    let mut guard = cell.try_borrow_mut().unwrap();
+                    let ActiveModal::EditShortcut(ed) = &mut guard.as_mut().unwrap().modal else { unreachable!() };
+                    ed.pending_icon_16 = Some(skin_assets::RgbaSurface::from_pixels(
+                        16, 16, vec![[17, 128, 240, 255]; 256]));
+                });
+                native_dialogs::refresh_edit_icons(hwnd);
+                assert_paint_settles(hwnd, "shortcut-icon-change");
+                let preview = shots.join("shortcut-icon-change.png");
+                capture(hwnd, &preview);
+                let mut bounds: RECT = std::mem::zeroed();
+                GetWindowRect(GetDlgItem(hwnd, native_dialogs::ID_EDIT_ICON_PREVIEW), &mut bounds);
+                MapWindowPoints(0, hwnd, &mut bounds as *mut RECT as *mut POINT, 2);
+                assert_eq!(image::open(preview).unwrap().to_rgb8().get_pixel(
+                    ((bounds.left + bounds.right) / 2) as u32,
+                    ((bounds.top + bounds.bottom) / 2) as u32).0,
+                    [17, 128, 240], "图标变化应刷新预览，且不依赖父窗口循环重绘");
+            }
             let button = GetDlgItem(hwnd, IDCANCEL);
             assert_ne!(button, 0);
+            if name == "about" {
+                let mut original: RECT = std::mem::zeroed();
+                GetWindowRect(hwnd, &mut original);
+                for percent in [80, 125, 100] {
+                    SetWindowPos(hwnd, 0, original.left + percent, original.top,
+                        (original.right - original.left) * percent / 100,
+                        (original.bottom - original.top) * percent / 100,
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                    let mut client: RECT = std::mem::zeroed();
+                    let mut button_rect: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut client);
+                    GetWindowRect(button, &mut button_rect);
+                    MapWindowPoints(0, hwnd, &mut button_rect as *mut RECT as *mut POINT, 2);
+                    assert!(button_rect.right <= client.right - 15,
+                        "关于窗口缩放至 {percent}% 时关闭按钮不得被手柄遮挡");
+                }
+                capture_window(hwnd, &shots.join("about-frame.png"), false);
+            }
             assert_ne!(GetWindowLongW(button, GWL_STYLE) as u32 & 0xf, BS_OWNERDRAW as u32);
             RedrawWindow(hwnd, ptr::null(), 0, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_ERASE);
             capture(hwnd, &shots.join(format!("{name}.png")));
@@ -140,6 +233,72 @@ fn native_controls_and_editing_when_requested() {
 thread_local! {
     static ACTIVE:Cell<bool>=const{Cell::new(false)};
     static STEPS:RefCell<VecDeque<Step>>=RefCell::new(VecDeque::new());
+}
+
+#[test]
+fn other_native_pages_paint_settles_when_requested() {
+    let Some(base) = std::env::var_os("KSTART_PAINT_UI_BASE") else { return; };
+    let base = PathBuf::from(base);
+    let shots = base.join("paint-shots");
+    fs::create_dir_all(&shots).unwrap();
+    let app = AppState::new(base, ActivePopupMenu::None).unwrap();
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = Some(app));
+    enable(true);
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_DATE_CLASSES,
+        });
+        queue(|hwnd| {
+            assert_paint_settles(hwnd, "hotkeys");
+            SendMessageW(hwnd, WM_COMMAND, 1302, 0); // 添加热键。
+            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+        });
+        let shot = shots.join("hotkey-editor.png");
+        queue(move |hwnd| {
+            assert_paint_settles(hwnd, "hotkey-editor");
+            capture(hwnd, &shot);
+            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+        });
+        hotkey_dialog::open(None);
+        let shot = shots.join("system-picker.png");
+        queue(move |hwnd| {
+            assert_paint_settles(hwnd, "system-picker");
+            capture(hwnd, &shot);
+            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+        });
+        hotkey_dialog::choose_system(0);
+        queue(|hwnd| {
+            assert_paint_settles(hwnd, "plan-manager");
+            SendMessageW(hwnd, WM_COMMAND, 1702, 0); // 添加计划。
+            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+        });
+        queue(|hwnd| {
+            assert_paint_settles(hwnd, "plan-editor");
+            SendMessageW(hwnd, WM_COMMAND, 1714, 0); // 批处理编辑。
+            SendMessageW(hwnd, WM_COMMAND, 1715, 0); // 提醒设置。
+            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+        });
+        let shot = shots.join("plan-batch.png");
+        queue(move |hwnd| {
+            assert_paint_settles(hwnd, "plan-batch");
+            capture(hwnd, &shot);
+            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+        });
+        queue(|hwnd| {
+            assert_paint_settles(hwnd, "plan-reminder-settings");
+            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+        });
+        schedule_dialog::open(None);
+        queue(|hwnd| {
+            assert_paint_settles(hwnd, "create-column");
+            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+        });
+        column_dialog::create_column(0, 0);
+    }
+    assert!(STEPS.with(|steps| steps.borrow().is_empty()), "所有弹窗检查均应完成");
+    enable(false);
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
 }
 pub(crate) fn enable(value: bool) { ACTIVE.with(|active| active.set(value)); }
 pub fn active() -> bool {
@@ -168,9 +327,13 @@ pub(crate) fn queue(step: impl FnOnce(HWND) + 'static) {
 }
 
 pub(crate) unsafe fn capture(hwnd: HWND, path: &Path) {
+    capture_window(hwnd, path, true);
+}
+unsafe fn capture_window(hwnd: HWND, path: &Path, client_only: bool) {
     let mut rect: RECT = std::mem::zeroed();
-    GetClientRect(hwnd, &mut rect);
-    let (w, h) = (rect.right, rect.bottom);
+    if client_only { GetClientRect(hwnd, &mut rect); }
+    else { GetWindowRect(hwnd, &mut rect); }
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
     let dc = CreateCompatibleDC(0);
     let mut info: BITMAPINFO = std::mem::zeroed();
     info.bmiHeader = BITMAPINFOHEADER {
@@ -186,7 +349,7 @@ pub(crate) unsafe fn capture(hwnd: HWND, path: &Path) {
     let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, 0, 0);
     assert_ne!(bitmap, 0);
     let old = SelectObject(dc, bitmap);
-    assert_ne!(PrintWindow(hwnd, dc, 1), 0);
+    assert_ne!(PrintWindow(hwnd, dc, u32::from(client_only)), 0);
     GdiFlush();
     let pixels = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize).to_vec();
     SelectObject(dc, old);

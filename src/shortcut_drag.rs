@@ -3,6 +3,8 @@ use crate::{renderer::HitTarget, AppState};
 
 pub fn update(app: &mut AppState, index: usize, x: i32, y: i32) {
     if app.drag_source.is_none() {
+        // 多选仍只移动显示顺序中的首项，拖动开始后固定来源身份。
+        let index = app.selected_shortcuts.iter().copied().min().unwrap_or(index);
         app.drag_source = crate::shortcut_at(app, index).cloned();
     }
     if app.drag_source.is_some() {
@@ -131,12 +133,15 @@ pub fn finish(app: &mut AppState, target: HitTarget) {
         return;
     };
     if from == to && column == group {
-        if let Some(destination) = insertion.filter(|&destination| destination != index) {
-            let items = &mut app.categories[from].groups[column].items;
-            if destination >= items.len() {
-                return;
-            }
-            items.swap(index, destination);
+        let items = &mut app.categories[from].groups[column].items;
+        let destination = insertion.unwrap_or(items.len());
+        if destination > items.len() { return; }
+        // 在目标项之前插入；先移除来源后，后方目标的下标相应减一。
+        let destination = destination - usize::from(index < destination);
+        if destination != index {
+            let item = items.remove(index);
+            items.insert(destination, item);
+            app.selected_shortcuts.clear();
             app.persist_data();
         }
         return;
@@ -159,6 +164,46 @@ pub fn finish(app: &mut AppState, target: HitTarget) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn insertions_move_one_item_and_keep_other_order_when_requested() {
+        let Some(base) = std::env::var_os("KSTART_DRAG_UI_BASE") else { return; };
+        let base = std::path::PathBuf::from(base);
+        let mut app = AppState::new(base, crate::renderer::ActivePopupMenu::None).unwrap();
+        let sample = app.categories[0].groups[0].items[0].clone();
+        let original: Vec<_> = ["VSCode", "Tabby", "Fiddler", "MyHash64", "ProxyLane", "dbx"]
+            .into_iter().map(|name| {
+                let mut item = sample.clone();
+                item.id = name.into();
+                item.name = name.into();
+                item
+            }).collect();
+        for (source, target, expected) in [
+            (3, HitTarget::ShortcutItem(1), vec!["VSCode", "MyHash64", "Tabby", "Fiddler", "ProxyLane", "dbx"]),
+            (1, HitTarget::ShortcutItem(4), vec!["VSCode", "Fiddler", "MyHash64", "Tabby", "ProxyLane", "dbx"]),
+            (1, HitTarget::ListBlank, vec!["VSCode", "Fiddler", "MyHash64", "ProxyLane", "dbx", "Tabby"]),
+            (1, HitTarget::ShortcutItem(1), vec!["VSCode", "Tabby", "Fiddler", "MyHash64", "ProxyLane", "dbx"]),
+        ] {
+            app.categories[0].groups[0].items = original.clone();
+            app.selected_shortcuts.clear();
+            update(&mut app, source, 100, 100);
+            app.dragging_shortcut.take();
+            finish(&mut app, target);
+            let names: Vec<_> = app.categories[0].groups[0].items.iter().map(|item| item.name.as_str()).collect();
+            assert_eq!(names, expected);
+        }
+        app.categories[0].groups[0].items = original;
+        app.selected_shortcuts.extend([1, 3]);
+        update(&mut app, 3, 100, 100);
+        assert_eq!(app.drag_source.as_ref().unwrap().id, "Tabby");
+        update(&mut app, 4, 200, 100);
+        assert_eq!(app.drag_source.as_ref().unwrap().id, "Tabby", "移动鼠标不得更换来源");
+        app.dragging_shortcut.take();
+        finish(&mut app, HitTarget::ShortcutItem(5));
+        let names: Vec<_> = app.categories[0].groups[0].items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(names, ["VSCode", "Fiddler", "MyHash64", "ProxyLane", "Tabby", "dbx"]);
+        let saved = crate::model::AppDataStore::load(&app.base_dir);
+        assert_eq!(saved.shortcuts.iter().filter(|item| item.column_id == app.categories[0].groups[0].id).count(), 6);
+    }
     #[test]
     fn hover_waits_500_ms_and_restarts_after_leaving_or_changing_target() {
         let now=std::time::Instant::now();

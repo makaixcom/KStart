@@ -709,6 +709,14 @@ pub unsafe fn switch_edit_tab_visibility(hwnd: HWND, active_tab: usize) {
     InvalidateRect(hwnd, ptr::null(), 1);
 }
 
+/// 仅在图标内容改变后刷新预览，不从父窗口 WM_PAINT 中触发。
+pub unsafe fn refresh_edit_icons(hwnd: HWND) {
+    for id in [ID_EDIT_ICON_PREVIEW, ID_EDIT_PICK_ICON] {
+        let control = GetDlgItem(hwnd, id);
+        if control != 0 { InvalidateRect(control, ptr::null(), 1); }
+    }
+}
+
 /// 将 `RgbaSurface` 合成至指定背景并直接用 GDI 绘制到 HDC
 pub(crate) unsafe fn blit_surface_on_bg(
     hdc: HDC,
@@ -720,6 +728,10 @@ pub(crate) unsafe fn blit_surface_on_bg(
     bg_rgb: [u8; 3],
 ) {
     if surf.width == 0 || surf.height == 0 || dst_w <= 0 || dst_h <= 0 {
+        return;
+    }
+    // 可选图片缺失时的透明表面直接跳过，不能用背景色覆盖已有画面。
+    if surf.pixels().iter().all(|pixel| pixel[3] == 0) {
         return;
     }
     // SetDIBitsToDevice 只复制像素，不会缩放；先匹配目标尺寸，避免小图标被裁切。

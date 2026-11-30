@@ -9,10 +9,14 @@ use windows_sys::Win32::{
 
 const BANNER: i32 = 1700;
 const LINKS: i32 = 1701;
-const SUPPORT: i32 = 1702;
+// SysLink 透明绘制，避免联系我们区域出现独立的白色底块。
+const LWS_TRANSPARENT: u32 = 0x1000;
 const INTRO: i32 = 1703;
 
 pub unsafe fn populate(hwnd: HWND, font: HFONT) {
+    // 插画窗口单独启用合成绘制，不能扩散到全部原生控件弹窗。
+    SetWindowLongW(hwnd, GWL_EXSTYLE,
+        (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 | WS_EX_COMPOSITED) as i32);
     InitCommonControlsEx(&INITCOMMONCONTROLSEX {
         dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
         dwICC: ICC_LINK_CLASS,
@@ -22,24 +26,21 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT) {
         0, 0, 160, 18, 350, 20, -1);
     create_ctrl(hwnd, font, "STATIC", "藏鲸阁软件工作室 版权所有(C)",
         0, 0, 160, 43, 350, 20, -1);
-    create_ctrl(hwnd, font, "BUTTON", "联系我们", 0, BS_GROUPBOX as u32,
-        155, 74, 355, 104, -1);
+    create_ctrl(hwnd, font, "STATIC", "联系我们", 0, 0, 155, 74, 355, 20, -1);
     create_ctrl(hwnd, font, "SysLink",
         "主页: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>\r\n网盘: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>\r\n微信群: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>",
-        0, WS_TABSTOP, 170, 96, 325, 70, LINKS);
+        0, WS_TABSTOP | LWS_TRANSPARENT, 170, 96, 325, 70, LINKS);
     create_ctrl(hwnd, font, "STATIC", "软件介绍:", 0, 0, 155, 190, 355, 20, -1);
     create_ctrl(hwnd, font, "EDIT", DESCRIPTION, WS_EX_CLIENTEDGE,
         WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
         155, 214, 355, 154, INTRO);
-    create_ctrl(hwnd, font, "SysLink", "<a href=\"http://www.makaix.com\">点击这里，支持快速启动的发展</a>",
-        0, WS_TABSTOP, 14, 379, 320, 22, SUPPORT);
     create_ctrl(hwnd, font, "BUTTON", "关闭", 0, WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-        432, 377, 78, 26, IDCANCEL);
+        420, 374, 78, 26, IDCANCEL);
 }
 
 pub unsafe fn notify(hwnd: HWND, lp: LPARAM) -> bool {
     let Some(header) = (lp as *const NMHDR).as_ref() else { return false; };
-    if !matches!(header.idFrom as i32, LINKS | SUPPORT)
+    if !matches!(header.idFrom as i32, LINKS)
         || !matches!(header.code, NM_CLICK | NM_RETURN) { return false; }
     // 仅打开固定链接；通知处理不持有 APP_STATE 借用。
     crate::launch_target_url_or_path("http://www.makaix.com", "", "", hwnd);

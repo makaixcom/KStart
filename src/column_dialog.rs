@@ -1292,7 +1292,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         if draw.CtlID == SEARCH_ICON as u32 {
             FillRect(draw.hDC, &draw.rcItem, GetSysColorBrush(COLOR_BTNFACE));
             if let Ok(image) =
-                image::load_from_memory(include_bytes!("../assets/icons/ctx_search.png"))
+                image::load_from_memory(crate::optional_icons::CTX_SEARCH)
             {
                 let image = image.to_rgba8();
                 let icon = crate::skin_assets::RgbaSurface::from_pixels(

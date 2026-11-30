@@ -1,6 +1,22 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    // 装饰图标是可选资源：缺失或不可读时嵌入空数据，由绘制端跳过。
+    // 生成到 OUT_DIR，避免 include_bytes! 对源资源文件形成强制依赖。
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let mut optional_icons = String::new();
+    // 监听父目录也能发现图标目录被删除或重新创建，避免监听缺失文件导致每次重编译。
+    println!("cargo:rerun-if-changed=assets");
+    for name in ["ctx_add_file", "ctx_add_dir", "ctx_add_sys", "ctx_search",
+        "im_props", "im_edit", "im_delete", "im_schedule", "menu_options",
+        "menu_skin", "menu_schedule", "menu_exit", "cat_laptop"] {
+        let path = format!("assets/icons/{name}.png");
+        let bytes = fs::read(path).unwrap_or_default();
+        optional_icons.push_str(&format!("pub const {}: &[u8] = &{:?};\n",
+            name.to_ascii_uppercase(), bytes));
+    }
+    fs::write(out_dir.join("optional_icons.rs"), optional_icons)
+        .expect("无法写入可选图标生成文件");
     println!("cargo:rerun-if-changed=icons/app.ico");
     println!("cargo:rerun-if-changed=icons/app.rc");
     println!("cargo:rerun-if-changed=icons/app.manifest");
