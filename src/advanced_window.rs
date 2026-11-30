@@ -858,7 +858,8 @@ pub unsafe fn tick(hwnd: HWND) {
                 rect, work, cursor, delay(settings, Key::HideDelay), delay(settings, Key::ShowDelay), now)
         };
         let mut changed = indicator_expired || previous_tip != state.tooltip;
-        if visible && inside && state.dock_hidden.is_none() && settings.enabled(Key::HoverSwitch) {
+        if visible && inside && state.dock_hidden.is_none() && settings.enabled(Key::HoverSwitch)
+            && app.dragging_shortcut.is_none() && !app.external_drag {
             use crate::renderer::HitTarget;
             let target = app.hover_target;
             if matches!(target, HitTarget::CategoryTab(_) | HitTarget::GroupBar(_)) {

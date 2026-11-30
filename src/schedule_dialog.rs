@@ -1894,6 +1894,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             let dialog = s.dialog.borrow().clone();
             init(hwnd, s, &dialog);
             tooltips(hwnd);
+            crate::dialog_layout::install_live_resize(hwnd);
             #[cfg(test)]
             crate::dialog_tests::arm(hwnd);
             0

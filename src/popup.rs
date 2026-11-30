@@ -112,6 +112,8 @@ fn position(menu: ActivePopupMenu, anchor: RECT, work: RECT, (w, h): (i32, i32))
         ActivePopupMenu::SearchMode => anchor.right,
         ActivePopupMenu::SkinQuickMenu => anchor.right - w,
         ActivePopupMenu::ContextMenu { .. }
+        | ActivePopupMenu::ColumnMenu { .. }
+        | ActivePopupMenu::CategoryMenu { .. }
         | ActivePopupMenu::ItemMenu { .. }
         | ActivePopupMenu::TrayStart { .. }
             if anchor.left + w > work.right =>
@@ -199,6 +201,8 @@ unsafe fn sync_with_anchor(owner: HWND, screen_anchor: Option<POINT>) {
                 )
             }
             ActivePopupMenu::ContextMenu { x, y }
+            | ActivePopupMenu::ColumnMenu { x, y, .. }
+            | ActivePopupMenu::CategoryMenu { x, y, .. }
             | ActivePopupMenu::ItemMenu { x, y, .. }
             | ActivePopupMenu::TrayStart { x, y, .. } => (x, y, 0, 0),
             ActivePopupMenu::None => return None,

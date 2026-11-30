@@ -260,7 +260,7 @@ impl BuiltinIcons {
             RgbaSurface::load_file(&icon_dir.join(format!("{}.png", name)))
                 .unwrap_or_else(|| RgbaSurface::new_empty(w, h))
         };
-        let about_banner = RgbaSurface::load_file(&base_dir.join("assets").join("about_banner.png"))
+        let about_banner = RgbaSurface::load_file(&base_dir.join("assets").join("images").join("about_banner.png"))
             .map(|image| image.resize_to(137, 360))
             .unwrap_or_else(|| RgbaSurface::new_empty(137, 360));
 

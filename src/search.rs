@@ -73,6 +73,7 @@ pub struct SearchResultRow {
 
 #[derive(Debug, Clone)]
 pub struct SearchDialogState {
+    pub initial_scope: SearchScope,
     pub initial_query: String,
     pub results: Vec<SearchResultRow>,
 }
@@ -80,6 +81,7 @@ pub struct SearchDialogState {
 impl SearchDialogState {
     pub fn new(initial_query: String) -> Self {
         Self {
+            initial_scope: SearchScope::All,
             initial_query,
             results: Vec::new(),
         }

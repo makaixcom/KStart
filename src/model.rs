@@ -29,9 +29,35 @@ pub struct CategoryRecord {
     pub sort_order: i32,
 }
 
+/// 栏目独立视图；缺失字段跟随高级设置，兼容旧数据。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnView {
+    pub large_icons: Option<bool>,
+    pub title_right: Option<bool>,
+    pub hide_title: Option<bool>,
+    pub horizontal: Option<bool>,
+    pub spacing: Option<[u32; 5]>,
+}
+impl ColumnView {
+    pub fn is_default(&self) -> bool { self == &Self::default() }
+    pub fn settings(&self, global: &crate::advanced::AdvancedSettings) -> crate::advanced::AdvancedSettings {
+        use crate::advanced::Key;
+        let mut settings = global.clone();
+        for (key, value) in [(Key::LargeIcons, self.large_icons), (Key::TitleRight, self.title_right),
+            (Key::HideTitle, self.hide_title), (Key::Horizontal, self.horizontal)] {
+            if let Some(value) = value { settings.set(key, if value { "1" } else { "0" }.into()); }
+        }
+        if let Some(spacing) = self.spacing { settings.spacing = spacing; }
+        settings
+    }
+}
+
 /// 栏目数据记录（对应 `user/data.json` 中的 `columns` 数组元素，含所属 `category_id`）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ColumnRecord {
+    #[serde(default, skip_serializing_if = "ColumnView::is_default")]
+    pub view: ColumnView,
     /// 栏目唯一 ID（如 `"col_1"`）
     pub id: String,
     /// 所属分类 ID
@@ -295,6 +321,7 @@ impl AppDataStore {
                     category_id: col.category_id,
                     title: col.name,
                     encrypted: col.encrypted,
+                    view: col.view,
                     items,
                 });
             }
@@ -337,6 +364,7 @@ impl AppDataStore {
                     id: grp.id.clone(),
                     category_id: cat.id.clone(),
                     name: grp.title.clone(),
+                    view: grp.view.clone(),
                     encrypted: grp.encrypted,
                     sort_order: (g_idx + 1) as i32,
                 });
@@ -405,6 +433,7 @@ impl AppDataStore {
             ],
             columns: vec![
                 ColumnRecord {
+                    view: Default::default(),
                     id: "col_1".to_string(),
                     category_id: "cat_1".to_string(),
                     name: "系统功能".to_string(),
@@ -412,6 +441,7 @@ impl AppDataStore {
                     sort_order: 1,
                 },
                 ColumnRecord {
+                    view: Default::default(),
                     id: "col_2".to_string(),
                     category_id: "cat_1".to_string(),
                     name: "办公软件".to_string(),
@@ -419,6 +449,7 @@ impl AppDataStore {
                     sort_order: 2,
                 },
                 ColumnRecord {
+                    view: Default::default(),
                     id: "col_3".to_string(),
                     category_id: "cat_2".to_string(),
                     name: "开发工具".to_string(),
@@ -426,6 +457,7 @@ impl AppDataStore {
                     sort_order: 1,
                 },
                 ColumnRecord {
+                    view: Default::default(),
                     id: "col_4".to_string(),
                     category_id: "cat_2".to_string(),
                     name: "AI".to_string(),
@@ -662,6 +694,7 @@ pub fn sort_shortcuts(items: &mut [ShortcutItem], key: ShortcutSortKey, descendi
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct ShortcutGroup {
+    pub view: ColumnView,
     pub id: String,
     pub category_id: String,
     pub title: String,

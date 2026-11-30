@@ -126,6 +126,7 @@ pub unsafe fn create_column(owner: HWND, category: usize) {
         app.active_category = category;
         app.selected_shortcuts.clear();
         app.dragging_shortcut = None;
+        app.drag_source = None;
         app.marquee_rect = None;
         app.hover_target = crate::renderer::HitTarget::None;
         app.down_target = crate::renderer::HitTarget::None;
@@ -1265,6 +1266,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
         if let Some(state) = state(hwnd) {
             populate(hwnd, state);
+            crate::dialog_layout::install_live_resize(hwnd);
         }
         #[cfg(test)]
         crate::dialog_tests::arm(hwnd);

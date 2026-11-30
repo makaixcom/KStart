@@ -55,6 +55,8 @@ pub enum ActivePopupMenu {
     TrayStart { category: usize, count: usize, x: i32, y: i32 },
     /// 内容区空白处的右键菜单
     ContextMenu { x: i32, y: i32 },
+    ColumnMenu { x: i32, y: i32, category: usize, group: usize },
+    CategoryMenu { x: i32, y: i32, category: usize },
     /// 对着快捷方式图标右键单击弹出的 12 项菜单
     ItemMenu {
         x: i32,
@@ -161,6 +163,9 @@ pub enum HitTarget {
     ToolButton(ToolButtonKind),
     CategoryTab(usize),
     GroupBar(usize),
+    GroupSearch(usize),
+    ColumnMenuItem(usize),
+    CategoryMenuItem(usize),
     ShortcutItem(usize),
     /// 内容区列表空白处（点击/按下可启动矩形框选）
     ListBlank,
@@ -249,6 +254,7 @@ pub struct RenderState<'a> {
     pub selected_skin_index: usize,
     /// 内容区当前正在拖拽的快捷方式索引及鼠标位置
     pub dragging_shortcut: Option<(usize, i32, i32)>,
+    pub drag_source: Option<&'a crate::model::ShortcutItem>,
     /// 内容区当前正在框选的矩形 `(start_x, start_y, cur_x, cur_y)`
     pub marquee_rect: Option<(i32, i32, i32, i32)>,
     /// 当前在内容区选中的快捷方式索引集合
@@ -311,6 +317,8 @@ pub fn popup_item_count(menu: ActivePopupMenu, skins_count: usize) -> usize {
     match menu {
         ActivePopupMenu::MainMenu => build_popup_menu_items(false,false,false,true,true,false).len(),
         ActivePopupMenu::ContextMenu { .. } => build_context_menu_items().len(),
+        ActivePopupMenu::ColumnMenu { .. } => crate::header_menu::COLUMN_COUNT,
+        ActivePopupMenu::CategoryMenu { .. } => crate::header_menu::CATEGORY_COUNT,
         ActivePopupMenu::SkinQuickMenu => skins_count + 2,
         ActivePopupMenu::ItemMenu { .. } => 12,
         ActivePopupMenu::SearchMode => SearchMode::OPTIONS.len(),
@@ -330,6 +338,12 @@ pub fn popup_rect(
         ActivePopupMenu::SkinQuickMenu => Some(get_skin_quick_menu_rect(win_w, win_h, skins_count)),
         ActivePopupMenu::ContextMenu { x, y } => Some(get_context_menu_rect(win_w, win_h, x, y)),
         ActivePopupMenu::ItemMenu { x, y, .. } => Some(get_item_menu_rect(win_w, win_h, x, y)),
+        ActivePopupMenu::ColumnMenu { x, y, .. } | ActivePopupMenu::CategoryMenu { x, y, .. } => {
+            let count = popup_item_count(popup_menu, skins_count);
+            let (height, rows) = clamp_menu_height(win_h, count, 24, 8);
+            let width = if rows < count { 192 } else { 178 };
+            Some((x.clamp(8, (win_w-width-8).max(8)), y.clamp(8,(win_h-height-8).max(8)), width, height))
+        }
         ActivePopupMenu::TrayStart { count, .. } => {
             let (height, rows) = clamp_menu_height(win_h, count, 8, 8);
             Some((0, 0, if rows < count { 225 } else { 210 }, height))
@@ -381,6 +395,8 @@ pub fn hit_test_popup(
     let index = scroll.min(count.saturating_sub(rows)) + ((y - 1) / 24) as usize;
     match menu {
         ActivePopupMenu::MainMenu => HitTarget::PopupMenuItem(index),
+        ActivePopupMenu::ColumnMenu { .. } => HitTarget::ColumnMenuItem(index),
+        ActivePopupMenu::CategoryMenu { .. } => HitTarget::CategoryMenuItem(index),
         ActivePopupMenu::SkinQuickMenu => HitTarget::SkinQuickMenuItem(index),
         ActivePopupMenu::ContextMenu { .. } => HitTarget::ContextMenuItem(index),
         ActivePopupMenu::ItemMenu { .. } => HitTarget::ItemMenuItem(index),
@@ -485,6 +501,7 @@ mod spacing_tests {
             id: format!("cat_{index}"), name: String::new(), icon_name: String::new(),
             encrypted: false, active_group_index: 0,
             groups: (0..2).map(|group| crate::model::ShortcutGroup {
+                    view: Default::default(),
                 id: format!("col_{group}"), category_id: format!("cat_{index}"),
                 title: String::new(), encrypted: false, items: Vec::new(),
             }).collect(),
@@ -502,7 +519,7 @@ mod spacing_tests {
                     list_background: None, shortcut_scroll: 0,
                     volume_level: None, tooltip: None, popup_menu: ActivePopupMenu::None,
                     menu_scroll: 0, skins: &[], active_skin_index: 0, selected_skin_index: 0,
-                    dragging_shortcut: None, marquee_rect: None, selected_shortcuts: &selection,
+                    dragging_shortcut: None, drag_source: None, marquee_rect: None, selected_shortcuts: &selection,
                 };
                 let mut canvas = Canvas::new(width, height);
                 render_main_frame(&state, &mut canvas);
@@ -591,6 +608,7 @@ mod spacing_tests {
             id: String::new(), name: String::new(), icon_name: String::new(),
             encrypted: false, active_group_index: 0,
             groups: vec![crate::model::ShortcutGroup {
+                    view: Default::default(),
                 id: String::new(), category_id: String::new(), title: String::new(),
                 encrypted: false, items: Vec::new(),
             }],
@@ -659,7 +677,9 @@ impl ShortcutGrid {
 pub fn shortcut_grid(cfg: &SkinConfig, w: i32, h: i32, cat: &CategoryTab, settings: &AdvancedSettings) -> Option<ShortcutGrid> {
     let (left, y, width, height) = cfg.item_list_box.resolve_rect(w, h);
     let group = cat.active_group_index.min(cat.groups.len().saturating_sub(1));
-    let count = cat.groups.get(group)?.items.len();
+    let column = cat.groups.get(group)?;
+    let settings = column.view.settings(settings);
+    let count = column.items.len();
     let top = y + ((group + 1) as i32) * 20 + 4;
     let bottom = y + height - ((cat.groups.len() - group - 1) as i32) * 20;
     let icon = if settings.enabled(Setting::LargeIcons) { 32 } else { 16 };
@@ -770,6 +790,7 @@ pub fn hit_test_main(
                 let (gx, gy, gw, gh) =
                     get_group_bar_rect(cfg, win_w, win_h, total_groups, active_grp, g);
                 if in_rect(gx, gy, gw, gh) {
+                    if g == active_grp && in_rect(gx + 2, gy + 1, 20, gh - 2) { return HitTarget::GroupSearch(g); }
                     return HitTarget::GroupBar(g);
                 }
             }
@@ -1140,8 +1161,8 @@ pub fn render_main_frame(
             for (g_idx, grp) in cat.groups.iter().enumerate() {
                 let (gx, gy, gw, gh) =
                     get_group_bar_rect(cfg, w, h, total_groups, active_grp, g_idx);
-                let is_hover = state.hover_target == HitTarget::GroupBar(g_idx)
-                    || state.down_target == HitTarget::GroupBar(g_idx);
+                let is_hover = matches!(state.hover_target, HitTarget::GroupBar(index) | HitTarget::GroupSearch(index) if index == g_idx)
+                    || matches!(state.down_target, HitTarget::GroupBar(index) | HitTarget::GroupSearch(index) if index == g_idx);
                 let src_y = if is_hover && assets.group_bar.height >= 40 {
                     20
                 } else {
@@ -1150,15 +1171,13 @@ pub fn render_main_frame(
                 let src_h = 20.min(assets.group_bar.height);
                 canvas.blit_horizontal_3slice(&assets.group_bar, src_y, src_h, 2, gx, gy, gw, gh);
 
-                if g_idx == active_grp {
-                    canvas.blit(&builtin.group_search, gx + 4, gy + 2);
-                }
+                if g_idx == active_grp { canvas.blit(&builtin.group_search, gx + 4, gy + 2); }
 
                 texts.push(TextDrawCmd {
                     text: grp.title.clone(),
-                    x: gx,
+                    x: gx + 24,
                     y: gy + 1,
-                    w: gw,
+                    w: (gw - 48).max(0),
                     h: gh - 1,
                     color: crate::advanced::color(settings.text(Setting::GroupColor)).unwrap_or(cfg.group_bar_text_color),
                     bold: false,
@@ -1170,6 +1189,8 @@ pub fn render_main_frame(
             }
 
             if let Some(group) = cat.groups.get(active_grp) {
+                let local_settings = group.view.settings(settings);
+                let settings = &local_settings;
                 let rects = compute_visible_shortcut_rects(cfg, w, h, cat, settings, state.shortcut_scroll);
                 let icon_size = if settings.enabled(Setting::LargeIcons) { 32 } else { 16 };
                 let show_title = !settings.enabled(Setting::HideTitle);
@@ -1185,10 +1206,7 @@ pub fn render_main_frame(
                     let text_width = if below { hw } else { (hw - icon_size - 6).max(0) };
                     let is_selected = state.selected_shortcuts.contains(&orig_idx);
                     let is_hover = state.hover_target == HitTarget::ShortcutItem(orig_idx);
-                    let is_being_dragged = state
-                        .dragging_shortcut
-                        .map(|(d_idx, _, _)| d_idx == orig_idx)
-                        .unwrap_or(false);
+                    let is_being_dragged = state.drag_source.is_some_and(|source| source.id == item.id);
 
                     // 1:1 复刻截图 5 的选中高亮样式：
                     // 图标框 #0A246A 1px 边框 + #B2BAD0 底色；文字背景填充 #0A246A + 纯白文字 #FFFFFF
@@ -1278,42 +1296,9 @@ pub fn render_main_frame(
                     );
                 }
 
-                // 拖拽预览直接绘制图标和名称，蓝色虚线框不填充背景。
-                if let Some((drag_idx, dmx, dmy)) = state.dragging_shortcut {
-                    if let Some(item) = group.items.get(drag_idx) {
-                        let (_, _, _, preview_w, preview_h) = compute_visible_shortcut_rects(
-                            cfg, w, h, cat, settings, state.shortcut_scroll,
-                        ).into_iter().find(|(idx, ..)| *idx == drag_idx)
-                            .unwrap_or((drag_idx, 0, 0, 120, icon_size + 4));
-                        let x = dmx - 8;
-                        let y = dmy - 8;
-                        let below = icon_size == 32 && !settings.enabled(Setting::TitleRight);
-                        let icon_x = if below { x + (preview_w - icon_size) / 2 } else { x + 2 };
-                        let icon_y = y + 2;
-                        canvas.stroke_dashed_rect(x, y, preview_w, preview_h, RgbColor::new(0, 160, 255));
-                        if let Some(icon) = item.custom_icon_16.as_ref().or_else(|| builtin.app_icons.get(&item.icon_key)) {
-                            canvas.blit(&icon.resize_to(icon_size as u32, icon_size as u32), icon_x, icon_y);
-                        }
-                        if show_title {
-                            texts.push(TextDrawCmd {
-                                text: item.name.clone(),
-                                x: if below { x + 2 } else { icon_x + icon_size + 4 },
-                                y: if below { icon_y + icon_size + 4 } else { icon_y + (icon_size - 14) / 2 },
-                                w: if below { preview_w - 4 } else { (preview_w - icon_size - 8).max(0) },
-                                h: 15,
-                                color: if item.use_default_color {
-                                    crate::advanced::color(settings.text(Setting::DefaultColor)).unwrap_or(RgbColor::new(0, 0, 0))
-                                } else { item.text_color },
-                                bold: false,
-                                align: if below { TextAlign::Center } else { TextAlign::Left },
-                                mnemonic: false,
-                                multiline: false,
-                                font_slot: Some(0),
-                            });
-                        }
-                    }
-                }
+
             }
+
         }
     }
 
@@ -1398,6 +1383,52 @@ pub fn render_main_frame(
     }
 
     let mut text_clip_layers = Vec::new();
+    // 拖动预览覆盖分类标签及其他主界面控件，切换目标时仍显示来源图标。
+    if state.dragging_shortcut.is_some() {
+        if let Some(cat)=state.categories.get(state.active_category) {
+            let active_grp=cat.active_group_index.min(cat.groups.len().saturating_sub(1));
+            let settings=&state.user_cfg.advanced;
+            let local_settings = cat.groups.get(active_grp).map_or_else(||settings.clone(),|group|group.view.settings(settings));
+            let settings = &local_settings;
+            let icon_size = if settings.enabled(Setting::LargeIcons) {32} else {16};
+            let show_title = !settings.enabled(Setting::HideTitle);
+                // 拖拽预览直接绘制图标和名称，蓝色虚线框不填充背景。
+                if let Some((drag_idx, dmx, dmy)) = state.dragging_shortcut {
+                    if let Some(item) = state.drag_source.or_else(|| cat.groups.get(active_grp).and_then(|group|group.items.get(drag_idx))) {
+                        let (_, _, _, preview_w, preview_h) = compute_visible_shortcut_rects(
+                            cfg, w, h, cat, settings, state.shortcut_scroll,
+                        ).into_iter().find(|(idx, ..)| *idx == drag_idx)
+                            .unwrap_or((drag_idx, 0, 0, 120, icon_size + 4));
+                        let x = dmx - 8;
+                        let y = dmy - 8;
+                        let below = icon_size == 32 && !settings.enabled(Setting::TitleRight);
+                        let icon_x = if below { x + (preview_w - icon_size) / 2 } else { x + 2 };
+                        let icon_y = y + 2;
+                        canvas.stroke_dashed_rect(x, y, preview_w, preview_h, RgbColor::new(0, 160, 255));
+                        if let Some(icon) = item.custom_icon_16.as_ref().or_else(|| builtin.app_icons.get(&item.icon_key)) {
+                            canvas.blit(&icon.resize_to(icon_size as u32, icon_size as u32), icon_x, icon_y);
+                        }
+                        if show_title {
+                            texts.push(TextDrawCmd {
+                                text: item.name.clone(),
+                                x: if below { x + 2 } else { icon_x + icon_size + 4 },
+                                y: if below { icon_y + icon_size + 4 } else { icon_y + (icon_size - 14) / 2 },
+                                w: if below { preview_w - 4 } else { (preview_w - icon_size - 8).max(0) },
+                                h: 15,
+                                color: if item.use_default_color {
+                                    crate::advanced::color(settings.text(Setting::DefaultColor)).unwrap_or(RgbColor::new(0, 0, 0))
+                                } else { item.text_color },
+                                bold: false,
+                                align: if below { TextAlign::Center } else { TextAlign::Left },
+                                mnemonic: false,
+                                multiline: false,
+                                font_slot: Some(0),
+                            });
+                        }
+                    }
+                }
+        }
+    }
     if let Some((x, y, label)) = state.tooltip {
         let lines: Vec<&str> = label.split('\n').collect();
         let width = (lines.iter().map(|line| estimate_text_px_width(line)).max().unwrap_or(0) + 24)
@@ -1498,6 +1529,12 @@ pub fn render_popup_menu(
                 |index| hover == HitTarget::SkinQuickMenuItem(count + index));
         },
         ActivePopupMenu::ContextMenu { .. } => draw!(build_context_menu_items(), HitTarget::ContextMenuItem),
+        ActivePopupMenu::ColumnMenu { category, group, .. } => {
+            let column = frame.categories.get(category).and_then(|cat| cat.groups.get(group));
+            draw!(crate::header_menu::column_items(column, &frame.user_cfg.advanced), HitTarget::ColumnMenuItem);
+        }
+        ActivePopupMenu::CategoryMenu { category, .. } => draw!(
+            crate::header_menu::category_items(category, frame.categories.len()), HitTarget::CategoryMenuItem),
         ActivePopupMenu::ItemMenu { .. } => draw!(build_item_menu_items(), HitTarget::ItemMenuItem),
         ActivePopupMenu::SearchMode => draw!(
             SearchMode::OPTIONS.map(|(mode, label)| PopupMenuItem {

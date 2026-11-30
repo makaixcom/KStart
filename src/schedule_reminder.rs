@@ -263,6 +263,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
     match message {
         WM_INITDIALOG => {
             state.initialized.set(true);
+            crate::dialog_layout::install_live_resize(hwnd);
             ACTIVE.with_borrow_mut(|windows| windows.push(hwnd));
             let mut area = RECT {
                 left: 0,

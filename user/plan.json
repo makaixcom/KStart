@@ -1,0 +1,23 @@
+{
+  "tasks": [
+    {
+      "id": "task_1795673814805242",
+      "name": "呵呵",
+      "enabled": false,
+      "trigger": "once",
+      "date": "2026-11-26",
+      "time": "14:17:54",
+      "seconds": 60,
+      "steps": [],
+      "reminder": "你好",
+      "reminder_options": {
+        "allow_auto_close": false,
+        "play_sound": false,
+        "sound_file": ""
+      },
+      "session": "24548-1795665756757533",
+      "next_run_ms": null,
+      "last_run": 1795673874
+    }
+  ]
+}

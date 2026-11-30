@@ -254,3 +254,10 @@ pub unsafe fn draw_result(draw: &DRAWITEMSTRUCT, font: HFONT, row: Option<&Searc
         DrawFocusRect(draw.hDC, &rect);
     }
 }
+
+/// 栏目放大镜入口默认限定在当前栏目。
+pub unsafe fn set_scope(hwnd: HWND, scope: SearchScope) {
+    for (id, checked) in [(ID_GROUP, scope == SearchScope::Group), (ID_CATEGORY, scope == SearchScope::Category), (ID_ALL, scope == SearchScope::All)] {
+        SendMessageW(GetDlgItem(hwnd, id), BM_SETCHECK, checked as usize, 0);
+    }
+}

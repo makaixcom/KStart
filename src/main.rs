@@ -29,12 +29,15 @@ mod system_icons;
 mod targets;
 mod config;
 mod model;
+mod header_menu;
 mod native_dialogs;
 mod column_dialog;
 mod skin_manager;
 #[cfg(test)]
 mod dialog_tests;
 mod shortcut_transfer;
+mod shortcut_drag;
+mod external_drop;
 mod dialog_layout;
 mod dialog_scrollbars;
 mod popup;
@@ -294,6 +297,9 @@ struct AppState {
     modal_hover_target: HitTarget,
     press_pos: (i32, i32),
     dragging_shortcut: Option<(usize, i32, i32)>,
+    drag_source: Option<ShortcutItem>,
+    drag_hover: shortcut_drag::HoverState,
+    external_drag: bool,
     marquee_rect: Option<(i32, i32, i32, i32)>,
     selected_shortcuts: HashSet<usize>,
     clipboard_items: Vec<ShortcutItem>,
@@ -374,6 +380,9 @@ impl AppState {
             modal_hover_target: HitTarget::None,
             press_pos: (0, 0),
             dragging_shortcut: None,
+            drag_source: None,
+            drag_hover: Default::default(),
+            external_drag: false,
             marquee_rect: None,
             selected_shortcuts: HashSet::new(),
             clipboard_items: Vec::new(),
@@ -403,7 +412,7 @@ impl AppState {
         let cat = self.categories.get_mut(category)?;
         let index = cat.groups.len();
         cat.groups.push(ShortcutGroup {
-            id, category_id: cat.id.clone(), title, encrypted: false, items: Vec::new(),
+            id, category_id: cat.id.clone(), title, encrypted: false, items: Vec::new(), view: Default::default(),
         });
         cat.active_group_index = index;
         Some(index)
@@ -1386,6 +1395,8 @@ enum DeferredDialogRequest {
     EditPickDir,
     EditPickIcon,
     EditPickColor,
+    HeaderColumn(usize, usize, crate::header_menu::ColumnAction),
+    HeaderCategory(usize, crate::header_menu::CategoryAction),
     CategoryPickIcon(usize),
     CategoryAddIcon(usize),
     CategoryManageIcons,
@@ -1407,7 +1418,7 @@ fn confirm_delete_column(hwnd: HWND, category: usize, group: usize) {
             cat.groups.remove(index);
             cat.active_group_index = cat.active_group_index.saturating_sub(usize::from(index < cat.active_group_index))
                 .min(cat.groups.len().saturating_sub(1));
-            app.selected_shortcuts.clear(); app.dragging_shortcut = None; app.marquee_rect = None;
+            app.selected_shortcuts.clear(); app.dragging_shortcut = None; app.drag_source = None; app.marquee_rect = None;
             app.hover_target = HitTarget::None; app.down_target = HitTarget::None;
             app.advanced_window.shortcut_scroll = 0;
             app.persist_data();
@@ -1635,6 +1646,9 @@ unsafe fn apply_cursor_for_hit(target: HitTarget) {
         | HitTarget::TitleClose
         | HitTarget::ToolButton(_)
         | HitTarget::CategoryTab(_)
+        | HitTarget::GroupSearch(_)
+        | HitTarget::ColumnMenuItem(_)
+        | HitTarget::CategoryMenuItem(_)
         | HitTarget::GroupBar(_)
         | HitTarget::ListScroll(_)
         | HitTarget::ShortcutItem(_)
@@ -1727,6 +1741,68 @@ fn detect_resize_border_hit(mx: i32, my: i32, win_w: i32, win_h: i32, cfg: &Skin
 }
 
 /// 主窗口过程 (`WndProc`)
+fn import_dropped_paths(hwnd: HWND, point: POINT, paths: Vec<PathBuf>) {
+    // 落在标题上的文件提交给该目标，即使用户在悬停倒计时结束前松手。
+    APP_STATE.with(|cell| {
+        let Ok(mut guard)=cell.try_borrow_mut() else{return;};
+        let Some(app)=guard.as_mut() else{return;};
+        if app.user_cfg.startup_lock {return;}
+        let target=hit_test_main(point.x,point.y,app.user_cfg.window_width,app.user_cfg.window_height,
+            &app.skin_cfg,&app.skin_assets,&app.categories,app.active_category,
+            &app.user_cfg.advanced,app.advanced_window.shortcut_scroll);
+        match target {
+            HitTarget::CategoryTab(index)=>app.active_category=index,
+            HitTarget::GroupBar(index) | HitTarget::GroupSearch(index)=>{
+                if let Some(cat)=app.categories.get_mut(app.active_category) {cat.active_group_index=index;}
+            }
+            _=>{}
+        }
+    });
+            let plan = APP_STATE.with(|cell| {
+                let guard = cell.try_borrow().ok()?;
+                let app = guard.as_ref()?;
+                if app.user_cfg.startup_lock { return None; }
+                let settings = &app.user_cfg.advanced;
+                let target = if settings.enabled(Setting::DropOnProgram) {
+                    match hit_test_main(point.x, point.y, app.user_cfg.window_width, app.user_cfg.window_height,
+                        &app.skin_cfg, &app.skin_assets, &app.categories, app.active_category, settings,
+                        app.advanced_window.shortcut_scroll) {
+                        HitTarget::ShortcutItem(index) => shortcut_at(app, index).cloned(),
+                        _ => None,
+                    }
+                } else { None };
+                Some((app.base_dir.clone(), settings.clone(), target))
+            });
+            if let Some((base, settings, target)) = plan {
+                if let Some(mut item) = target {
+                    for path in paths {
+                        if !item.args.is_empty() { item.args.push(' '); }
+                        item.args.push_str(&format!("\"{}\"", path.display()));
+                    }
+                    launch_shortcut(&item, hwnd);
+                } else {
+                    let files = paths.iter().map(|path| advanced_runtime::prepare_drop(&base, &settings, path))
+                        .collect::<Vec<_>>();
+                    if settings.enabled(Setting::WebIcons) {
+                        for file in &files {
+                            if advanced_web_icon::is_web_url(&file.target) {
+                                advanced_web_icon::fetch_for_shortcut(file.target.clone());
+                            }
+                        }
+                    }
+                    APP_STATE.with(|cell| {
+                        if let Ok(mut guard) = cell.try_borrow_mut() {
+                            if let Some(app) = guard.as_mut() {
+                                app.add_dropped_files(files);
+                            }
+                        }
+                    });
+                    unsafe { InvalidateRect(hwnd, ptr::null(), 0); }
+                }
+            }
+
+}
+
 unsafe extern "system" fn main_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -2014,6 +2090,7 @@ unsafe extern "system" fn main_wnd_proc(
             });
             0
         }
+        WM_TIMER if wparam == shortcut_drag::TIMER => { shortcut_drag::tick(hwnd); 0 }
         WM_TIMER if wparam == schedule_runtime::TIMER => { schedule_runtime::tick(hwnd); 0 }
         WM_TIMER if wparam == hotkeys::TEXT_TIMER => { hotkeys::output_text(hwnd); 0 }
         WM_TIMER if wparam == advanced_window::TIMER_ID => {
@@ -2051,48 +2128,7 @@ unsafe extern "system" fn main_wnd_proc(
                 if copied != 0 { paths.push(PathBuf::from(String::from_utf16_lossy(&buffer[..copied]))); }
             }
             DragFinish(drop);
-            let plan = APP_STATE.with(|cell| {
-                let guard = cell.try_borrow().ok()?;
-                let app = guard.as_ref()?;
-                if app.user_cfg.startup_lock { return None; }
-                let settings = &app.user_cfg.advanced;
-                let target = if settings.enabled(Setting::DropOnProgram) {
-                    match hit_test_main(point.x, point.y, app.user_cfg.window_width, app.user_cfg.window_height,
-                        &app.skin_cfg, &app.skin_assets, &app.categories, app.active_category, settings,
-                        app.advanced_window.shortcut_scroll) {
-                        HitTarget::ShortcutItem(index) => shortcut_at(app, index).cloned(),
-                        _ => None,
-                    }
-                } else { None };
-                Some((app.base_dir.clone(), settings.clone(), target))
-            });
-            if let Some((base, settings, target)) = plan {
-                if let Some(mut item) = target {
-                    for path in paths {
-                        if !item.args.is_empty() { item.args.push(' '); }
-                        item.args.push_str(&format!("\"{}\"", path.display()));
-                    }
-                    launch_shortcut(&item, hwnd);
-                } else {
-                    let files = paths.iter().map(|path| advanced_runtime::prepare_drop(&base, &settings, path))
-                        .collect::<Vec<_>>();
-                    if settings.enabled(Setting::WebIcons) {
-                        for file in &files {
-                            if advanced_web_icon::is_web_url(&file.target) {
-                                advanced_web_icon::fetch_for_shortcut(file.target.clone());
-                            }
-                        }
-                    }
-                    APP_STATE.with(|cell| {
-                        if let Ok(mut guard) = cell.try_borrow_mut() {
-                            if let Some(app) = guard.as_mut() {
-                                app.add_dropped_files(files);
-                            }
-                        }
-                    });
-                    InvalidateRect(hwnd, ptr::null(), 0);
-                }
-            }
+            import_dropped_paths(hwnd, point, paths);
             0
         }
 
@@ -2102,6 +2138,13 @@ unsafe extern "system" fn main_wnd_proc(
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
                         app.advanced_window.shortcut_scroll_grab = None;
+                        if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_CANCELMODE || lparam != 0 {
+                            app.dragging_shortcut = None;
+                            app.drag_source = None;
+                            app.drag_hover = Default::default();
+                            app.down_target = HitTarget::None;
+                            InvalidateRect(hwnd, ptr::null(), 0);
+                        }
                         if matches!(app.down_target, HitTarget::ListScroll(_)) {
                             app.down_target = HitTarget::None;
                         }
@@ -2170,7 +2213,7 @@ unsafe extern "system" fn main_wnd_proc(
                             let dx = (mx - app.press_pos.0).abs();
                             let dy = (my - app.press_pos.1).abs();
                             if app.dragging_shortcut.is_some() || dx > 5 || dy > 5 {
-                                app.dragging_shortcut = Some((sc_idx, mx, my));
+                                shortcut_drag::update(app, sc_idx, mx, my);
                                 InvalidateRect(hwnd, ptr::null(), 0);
                             }
                         }
@@ -2186,6 +2229,7 @@ unsafe extern "system" fn main_wnd_proc(
                             app.active_category,
                             &app.user_cfg.advanced, app.advanced_window.shortcut_scroll,
                         );
+                        shortcut_drag::hover(app, new_hover);
                         if new_hover != app.hover_target {
                             app.hover_target = new_hover;
                             InvalidateRect(hwnd, ptr::null(), 0);
@@ -2193,6 +2237,7 @@ unsafe extern "system" fn main_wnd_proc(
                     }
                 }
             });
+            shortcut_drag::sync_timer(hwnd);
             0
         }
 
@@ -2348,63 +2393,9 @@ unsafe extern "system" fn main_wnd_proc(
                             &app.user_cfg.advanced, app.advanced_window.shortcut_scroll,
                         ) };
 
-                        if let Some((src_idx, _, _)) = app.dragging_shortcut.take() {
+                        if app.dragging_shortcut.take().is_some() {
                             app.down_target = HitTarget::None;
-                            let cat_idx = app.active_category;
-                            match up_target {
-                                HitTarget::ShortcutItem(dst_idx) if dst_idx != src_idx => {
-                                    if let Some(cat) = app.categories.get_mut(cat_idx) {
-                                        let grp_idx = cat
-                                            .active_group_index
-                                            .min(cat.groups.len().saturating_sub(1));
-                                        if let Some(grp) = cat.groups.get_mut(grp_idx) {
-                                            if src_idx < grp.items.len()
-                                                && dst_idx < grp.items.len()
-                                            {
-                                                grp.items.swap(src_idx, dst_idx);
-                                                app.persist_data();
-                                            }
-                                        }
-                                    }
-                                }
-                                HitTarget::GroupBar(dst_grp_idx) => {
-                                    if let Some(cat) = app.categories.get_mut(cat_idx) {
-                                        let src_grp_idx = cat
-                                            .active_group_index
-                                            .min(cat.groups.len().saturating_sub(1));
-                                        if dst_grp_idx != src_grp_idx
-                                            && dst_grp_idx < cat.groups.len()
-                                        {
-                                            if src_idx < cat.groups[src_grp_idx].items.len() {
-                                                let mut item =
-                                                    cat.groups[src_grp_idx].items.remove(src_idx);
-                                                item.enter_column(&cat.id, &cat.groups[dst_grp_idx].id);
-                                                cat.groups[dst_grp_idx].items.push(item);
-                                                app.persist_data();
-                                            }
-                                        }
-                                    }
-                                }
-                                HitTarget::CategoryTab(dst_cat_idx) if dst_cat_idx != cat_idx => {
-                                    let src_grp_idx = app.categories.get(cat_idx)
-                                        .map(|cat| cat.active_group_index.min(cat.groups.len().saturating_sub(1)));
-                                    if let Some(src_grp_idx) = src_grp_idx {
-                                        let source_exists = app.categories.get(cat_idx)
-                                            .and_then(|cat| cat.groups.get(src_grp_idx))
-                                            .is_some_and(|group| src_idx < group.items.len());
-                                        if source_exists {
-                                            if let Some(dst_grp_idx) = app.ensure_column(dst_cat_idx, 0) {
-                                                let mut item = app.categories[cat_idx].groups[src_grp_idx].items.remove(src_idx);
-                                                item.enter_column(&app.categories[dst_cat_idx].id,
-                                                    &app.categories[dst_cat_idx].groups[dst_grp_idx].id);
-                                                app.categories[dst_cat_idx].groups[dst_grp_idx].items.push(item);
-                                                app.persist_data();
-                                            }
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
+                            shortcut_drag::finish(app, up_target);
                             InvalidateRect(hwnd, ptr::null(), 0);
                             return;
                         }
@@ -2512,6 +2503,18 @@ unsafe extern "system" fn main_wnd_proc(
                                         app.advanced_window.shortcut_scroll = grid.position_for_offset(offset);
                                     }
                                 }
+                                HitTarget::GroupSearch(grp_idx) => {
+                                    if let Some(cat) = app.categories.get_mut(app.active_category) {
+                                        if grp_idx < cat.groups.len() {
+                                            cat.active_group_index = grp_idx;
+                                            app.selected_shortcuts.clear();
+                                            app.advanced_window.shortcut_scroll = 0;
+                                            let mut dialog = SearchDialogState::new(app.search_query.clone());
+                                            dialog.initial_scope = search::SearchScope::Group;
+                                            modal_to_open = Some(ActiveModal::Search(dialog));
+                                        }
+                                    }
+                                }
                                 HitTarget::GroupBar(grp_idx) => {
                                     if let Some(cat) = app.categories.get_mut(app.active_category) {
                                         if grp_idx < cat.groups.len() {
@@ -2571,6 +2574,22 @@ unsafe extern "system" fn main_wnd_proc(
                                         modal_to_open = Some(ActiveModal::Advanced(app.user_cfg.advanced.clone()));
                                     } else if q_idx == app.skins.len() + 1 {
                                         modal_to_open = Some(ActiveModal::SkinManager);
+                                    }
+                                }
+                                HitTarget::ColumnMenuItem(index) => {
+                                    if let ActivePopupMenu::ColumnMenu { category, group, .. } = app.popup_menu {
+                                        if let Some(action) = header_menu::column_items(app.categories.get(category).and_then(|cat| cat.groups.get(group)), &app.user_cfg.advanced).get(index) {
+                                            deferred_req = DeferredDialogRequest::HeaderColumn(category, group, action.action);
+                                        }
+                                        app.popup_menu = ActivePopupMenu::None;
+                                    }
+                                }
+                                HitTarget::CategoryMenuItem(index) => {
+                                    if let ActivePopupMenu::CategoryMenu { category, .. } = app.popup_menu {
+                                        if let Some(action) = header_menu::category_items(category, app.categories.len()).get(index) {
+                                            deferred_req = DeferredDialogRequest::HeaderCategory(category, action.action);
+                                        }
+                                        app.popup_menu = ActivePopupMenu::None;
                                     }
                                 }
                                 HitTarget::ContextMenuItem(c_idx) => {
@@ -2645,6 +2664,8 @@ unsafe extern "system" fn main_wnd_proc(
 
             // 在 RefCell 借用完全释放后再弹出文件/目录选择框，防止重入崩溃
             match deferred_req {
+                DeferredDialogRequest::HeaderColumn(category, group, action) => header_menu::run_column(hwnd, category, group, action),
+                DeferredDialogRequest::HeaderCategory(category, action) => header_menu::run_category(hwnd, category, action),
                 DeferredDialogRequest::NewColumn(category) => {
                     column_dialog::create_column(hwnd, category);
                 }
@@ -2777,7 +2798,13 @@ unsafe extern "system" fn main_wnd_proc(
                             app.user_cfg.window_width,
                             app.user_cfg.window_height,
                         );
-                        if mx >= lx && mx < lx + lw && my >= ly && my < ly + lh {
+                        if let HitTarget::CategoryTab(category) = target {
+                            app.menu_scroll = 0;
+                            app.popup_menu = ActivePopupMenu::CategoryMenu { x: mx, y: my, category };
+                        } else if let HitTarget::GroupBar(group) | HitTarget::GroupSearch(group) = target {
+                            app.menu_scroll = 0;
+                            app.popup_menu = ActivePopupMenu::ColumnMenu { x: mx, y: my, category: app.active_category, group };
+                        } else if mx >= lx && mx < lx + lw && my >= ly && my < ly + lh {
                             app.menu_scroll = 0;
                             if let HitTarget::ShortcutItem(idx) = target {
                                 if !app.selected_shortcuts.contains(&idx) {
@@ -2819,6 +2846,7 @@ unsafe extern "system" fn main_wnd_proc(
                 && GetKeyState(VK_CONTROL as i32) < 0
                 && GetKeyState(VK_MENU as i32) >= 0;
             let mut search_submission = None;
+            let mut cancel_drag = false;
             APP_STATE.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
@@ -2838,6 +2866,14 @@ unsafe extern "system" fn main_wnd_proc(
                         }
 
                         if vk == VK_ESCAPE {
+                            if app.dragging_shortcut.take().is_some() {
+                                app.drag_source = None;
+                            app.drag_hover = Default::default();
+                                app.down_target = HitTarget::None;
+                                cancel_drag = true;
+                                InvalidateRect(hwnd, ptr::null(), 0);
+                                return;
+                            }
                             if app.popup_menu != ActivePopupMenu::None {
                                 app.popup_menu = ActivePopupMenu::None;
                             } else if !app.selected_shortcuts.is_empty() {
@@ -2887,6 +2923,7 @@ unsafe extern "system" fn main_wnd_proc(
             });
             popup::sync(hwnd);
             main_search::sync(hwnd);
+            if cancel_drag { ReleaseCapture(); }
             if let Some((mode, query)) = search_submission {
                 submit_search(hwnd, mode, &query);
             }
@@ -2964,6 +3001,7 @@ unsafe extern "system" fn main_wnd_proc(
                             active_skin_index: app.active_skin_index,
                             selected_skin_index: app.selected_skin_index,
                             dragging_shortcut: app.dragging_shortcut,
+                            drag_source: app.drag_source.as_ref(),
                             marquee_rect: app.marquee_rect,
                             selected_shortcuts: &app.selected_shortcuts,
                         };
@@ -2984,6 +3022,7 @@ unsafe extern "system" fn main_wnd_proc(
             0
         }
         WM_DESTROY => {
+            external_drop::revoke(hwnd);
             popup::dismiss_visible(hwnd);
             hotkeys::clear(hwnd);
             advanced_window::remove_tray(hwnd);
@@ -3195,6 +3234,7 @@ unsafe extern "system" fn modal_wnd_proc(
                                     encrypted: false,
                                     active_group_index: 0,
                                     groups: vec![ShortcutGroup {
+                    view: Default::default(),
                                         id: col_id,
                                         category_id: cat_id,
                                         title: "默认栏目".to_string(),
@@ -3601,10 +3641,11 @@ unsafe extern "system" fn native_modal_wnd_proc(
                 let ActiveModal::Search(dialog) = &guard.as_ref()?.modal else {
                     return None;
                 };
-                Some(dialog.initial_query.clone())
+                Some((dialog.initial_query.clone(), dialog.initial_scope))
             });
-            if let Some(query) = search_query {
+            if let Some((query, scope)) = search_query {
                 search_dialog::populate(hwnd, hfont, &query);
+                search_dialog::set_scope(hwnd, scope);
                 return 0;
             }
             APP_STATE.with(|cell| {
@@ -3892,6 +3933,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                                         icon_name: "cat_laptop".to_string(),
                                         encrypted: false,
                                         groups: vec![ShortcutGroup {
+                    view: Default::default(),
                                             id: col_id,
                                             category_id: new_id,
                                             title: "默认栏目".to_string(),
@@ -4374,6 +4416,7 @@ fn main() {
                 active_skin_index: app_state.active_skin_index,
                 selected_skin_index: app_state.selected_skin_index,
                 dragging_shortcut: app_state.dragging_shortcut,
+                drag_source: app_state.drag_source.as_ref(),
                 marquee_rect: app_state.marquee_rect,
                 selected_shortcuts: &app_state.selected_shortcuts,
             };
@@ -4503,7 +4546,8 @@ fn main() {
             return;
         }
 
-        DragAcceptFiles(hwnd, 1);
+        let _drop_target=external_drop::register(hwnd);
+        DragAcceptFiles(hwnd, _drop_target.is_none() as i32);
 
         APP_STATE.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {

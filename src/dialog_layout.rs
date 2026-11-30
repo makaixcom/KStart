@@ -72,6 +72,7 @@ unsafe extern "system" fn collect(hwnd: HWND, param: LPARAM) -> i32 {
 
 /// 创建控件后、释放 APP_STATE 借用后安装，窗口自身持有布局状态。
 pub unsafe fn install(hwnd: HWND, custom: bool) {
+    install_live_resize(hwnd);
     let base = client(hwnd);
     let mut children = (hwnd, Vec::new());
     EnumChildWindows(hwnd, Some(collect), &mut children as *mut _ as LPARAM);
@@ -314,4 +315,27 @@ mod tests {
         assert_eq!(split_limit(999, 430), 206);
         assert_eq!(split_limit(400, 800), 400);
     }
+}
+
+/// 在窗口自身处理交互缩放，不修改系统“拖动时显示窗口内容”设置。
+pub unsafe fn install_live_resize(hwnd: HWND) {
+    SetWindowSubclass(hwnd,Some(live_resize_proc),0x4b534c,0);
+}
+unsafe extern "system" fn live_resize_proc(
+    hwnd: HWND, msg:u32, wp:WPARAM, lp:LPARAM, id:usize, _:usize,
+)->isize {
+    if msg==WM_NCDESTROY { RemoveWindowSubclass(hwnd,Some(live_resize_proc),id); }
+    if msg==WM_SIZING && lp!=0 {
+        let bounds=*(lp as *const RECT);
+        SetWindowPos(hwnd,0,bounds.left,bounds.top,
+            (bounds.right-bounds.left).max(1),(bounds.bottom-bounds.top).max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        RedrawWindow(hwnd,ptr::null(),0,RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        return 1;
+    }
+    let result=DefSubclassProc(hwnd,msg,wp,lp);
+    if msg==WM_SIZE && wp!=SIZE_MINIMIZED as usize {
+        RedrawWindow(hwnd,ptr::null(),0,RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    }
+    result
 }
