@@ -235,7 +235,7 @@ unsafe extern "system" fn grid_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let name = std::path::Path::new(name).file_stem().unwrap_or_default().to_string_lossy();
                 texts.push(crate::renderer::TextDrawCmd { text: name.into_owned(), x: x + 21, y,
                     w: 47, h: 24, color: crate::skin_parser::RgbColor::new(0, 0, 0), bold: false,
-                    align: crate::renderer::TextAlign::Left, mnemonic: false, multiline: false, font_slot: None });
+                    align: crate::renderer::TextAlign::Left, mnemonic: false, multiline: false, font_slot: None, text_background: None });
             }
             crate::blit_canvas_with_gdi_texts(&canvas, &texts, None, dc, false, None);
             if msg == WM_PAINT { EndPaint(hwnd, &ps); }

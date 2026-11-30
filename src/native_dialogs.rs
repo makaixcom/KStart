@@ -406,6 +406,7 @@ pub unsafe fn populate_native_dialog(hwnd: HWND, hfont: HFONT, app: &AppState) {
             );
 
             init_edit_target_choices(hwnd, app, ed);
+            crate::edit_target_controls::populate(hwnd, hfont);
 
             create_ctrl(hwnd, hfont, "STATIC", "图标:", 0, 0, 22, 180, 42, 18, ID_EDIT_LBL_ICON);
             create_ctrl(
@@ -633,6 +634,7 @@ pub unsafe fn update_edit_target_controls(hwnd: HWND) {
         windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(GetDlgItem(hwnd, id), enabled as i32);
     }
     let general = tab_get_cursel(hwnd, ID_EDIT_TAB) == 0;
+    crate::edit_target_controls::refresh(hwnd, general);
     for (id, kind) in [(ID_EDIT_PICK_FILE, crate::targets::TargetKind::File),
         (ID_EDIT_PICK_DIR, crate::targets::TargetKind::Folder)] {
         ShowWindow(GetDlgItem(hwnd, id), if general && edit_target_kind(hwnd) == kind { SW_SHOW } else { SW_HIDE });
@@ -706,6 +708,7 @@ pub unsafe fn switch_edit_tab_visibility(hwnd: HWND, active_tab: usize) {
     if h_rem != 0 {
         ShowWindow(h_rem, show_rem);
     }
+    crate::edit_target_controls::refresh(hwnd, active_tab == 0);
     InvalidateRect(hwnd, ptr::null(), 1);
 }
 

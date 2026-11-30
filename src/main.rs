@@ -34,6 +34,7 @@ mod config;
 mod model;
 mod header_menu;
 mod native_dialogs;
+mod edit_target_controls;
 mod column_dialog;
 mod skin_manager;
 #[cfg(test)]
@@ -164,7 +165,7 @@ mod tooltip_clip_tests {
         let texts = vec![TextDrawCmd {
             text: "Everything".into(), x: 0, y: 0, w: 140, h: 20,
             color: RgbColor::new(0, 0, 0), bold: false, align: TextAlign::Center,
-            mnemonic: false, multiline: false, font_slot: None,
+            mnemonic: false, multiline: false, font_slot: None, text_background: None,
         }];
         let original = blit_canvas_with_gdi_texts(&canvas, &texts, None, 0, true, None).unwrap();
         let clipped = blit_canvas_with_gdi_texts(&canvas, &texts,
@@ -305,6 +306,8 @@ struct AppState {
     external_drag: bool,
     marquee_rect: Option<(i32, i32, i32, i32)>,
     selected_shortcuts: HashSet<usize>,
+    marquee_base: HashSet<usize>,
+    marquee_toggle: bool,
     clipboard_items: Vec<ShortcutItem>,
     plan: schedule::Plan,
     scheduler: schedule_runtime::Runtime,
@@ -388,6 +391,8 @@ impl AppState {
             external_drag: false,
             marquee_rect: None,
             selected_shortcuts: HashSet::new(),
+            marquee_base: HashSet::new(),
+            marquee_toggle: false,
             clipboard_items: Vec::new(),
             search_query: String::new(),
             search_focused: false,
@@ -2185,7 +2190,7 @@ unsafe extern "system" fn main_wnd_proc(
                                 let (rx0, ry0, rx1, ry1) =
                                     normalize_rect(app.press_pos.0, app.press_pos.1, mx, my);
 
-                                app.selected_shortcuts.clear();
+                                app.selected_shortcuts = app.marquee_base.clone();
                                 if let Some(cat) = app.categories.get(app.active_category) {
                                     for (orig_idx, ix, iy, hw, hh) in compute_visible_shortcut_rects(
                                         &app.skin_cfg,
@@ -2204,7 +2209,9 @@ unsafe extern "system" fn main_wnd_proc(
                                             ix - 2 + hw,
                                             iy - 2 + hh,
                                         ) {
-                                            app.selected_shortcuts.insert(orig_idx);
+                                            if !app.marquee_toggle || !app.selected_shortcuts.remove(&orig_idx) {
+                                                app.selected_shortcuts.insert(orig_idx);
+                                            }
                                         }
                                     }
                                 }
@@ -2288,7 +2295,9 @@ unsafe extern "system" fn main_wnd_proc(
                         }
 
                         if target == HitTarget::ListBlank {
-                            app.selected_shortcuts.clear();
+                            app.marquee_toggle = GetKeyState(VK_CONTROL as i32) < 0;
+                            app.marquee_base = if app.marquee_toggle { app.selected_shortcuts.clone() } else { HashSet::new() };
+                            if !app.marquee_toggle { app.selected_shortcuts.clear(); }
                         }
 
                         focus_search = target == HitTarget::SearchBox;
@@ -2383,6 +2392,12 @@ unsafe extern "system" fn main_wnd_proc(
                             return;
                         }
 
+                        if !from_popup && matches!(app.down_target, HitTarget::ListBlank | HitTarget::ShortcutItem(_))
+                            && app.dragging_shortcut.is_none()
+                        {
+                            app.selected_shortcuts.clear();
+                            InvalidateRect(hwnd, ptr::null(), 0);
+                        }
                         let up_target = if from_popup {
                             let Some(window) = app.popup_window else { return; };
                             window.hit((mx, my), app.menu_scroll, app.skins.len())
@@ -3694,6 +3709,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
             if !dis.is_null() {
                 let d = &*dis;
                 let cid = d.CtlID as i32;
+                if edit_target_controls::draw(d) { return 1; }
                 if about_dialog::draw_banner(d) { return 1; }
                 if advanced_dialog::draw_picker_icon(d) {return 1;}
                 let skin_drawn = APP_STATE.with(|cell| {
@@ -3831,6 +3847,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                 open_search_result(hwnd);
                 return 0;
             }
+            if edit_target_controls::command(hwnd, ctrl_id) { return 0; }
             // 下拉选择与路径转换会同步发送窗口消息，必须在状态借用之外处理。
             if (matches!(ctrl_id, native_dialogs::ID_EDIT_KIND | native_dialogs::ID_EDIT_PATH_MODE) && notif == 1)
                 || ctrl_id == IDOK {

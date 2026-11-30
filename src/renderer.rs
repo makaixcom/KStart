@@ -35,6 +35,8 @@ pub struct TextDrawCmd {
     /// 支持多行自动换行的富文本区域（用于“关于快速启动”软件介绍与“修改快捷方式-备注”页签）
     pub multiline: bool,
     pub font_slot: Option<usize>,
+    /// 仅覆盖实际文字范围的选中背景，由 GDI 按当前字体测量。
+    pub text_background: Option<RgbColor>,
 }
 
 /// 按绘制顺序记录覆盖区域及其文字起点，保留被局部遮挡文字的原始布局。
@@ -525,9 +527,10 @@ mod spacing_tests {
             state.selected_shortcuts = &selected;
             let mut canvas = Canvas::new(441, 842);
             let (texts, _) = render_main_frame(&state, &mut canvas);
-            assert_eq!(baseline.buffer, canvas.buffer, "选中集合不应改变底色");
-            assert_eq!(texts.iter().map(|t| t.color).collect::<Vec<_>>(),
-                baseline_texts.iter().map(|t| t.color).collect::<Vec<_>>(), "选中不应改变文字颜色");
+            assert_ne!(baseline.buffer, canvas.buffer, "选中应显示蓝色高亮");
+            if !hidden { assert_ne!(texts.iter().map(|t| t.color).collect::<Vec<_>>(),
+                baseline_texts.iter().map(|t| t.color).collect::<Vec<_>>(), "选中文字应为白色"); }
+            state.selected_shortcuts = &empty;
             let cells = compute_visible_shortcut_rects(&cfg, 441, 842, &categories[0], &user.advanced, 0);
             let (_, sx, sy, sw, _) = cells[0];
             let icon = if large { 32 } else { 16 };
@@ -1202,7 +1205,7 @@ pub fn render_main_frame(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: state.volume_level.is_none() && state.time_string.contains('\n'),
-        font_slot: Some(3),
+        font_slot: Some(3), text_background: None,
     });
 
     let (px, py, _, _) = cfg.preview_icon_box.resolve_rect(w, h);
@@ -1277,7 +1280,7 @@ pub fn render_main_frame(
                     align: TextAlign::Center,
                     mnemonic: false,
                     multiline: false,
-                    font_slot: Some(1),
+                    font_slot: Some(1), text_background: None,
                 });
             }
 
@@ -1314,10 +1317,6 @@ pub fn render_main_frame(
                         canvas.stroke_rect(icon_x - 2, icon_y - 2, icon_size + 4, icon_size + 4,
                             RgbColor::new(160, 210, 245));
                     }
-                    if state.marquee_rect.is_some() && state.selected_shortcuts.contains(&orig_idx) {
-                        canvas.stroke_dashed_rect(cell_x - 2, icon_y - 2, hw, hit_height,
-                            RgbColor::new(0, 160, 255));
-                    }
                     if drag_target == Some(HitTarget::ShortcutItem(orig_idx))
                         && !state.drag_source.is_some_and(|source| source.id == item.id)
                     {
@@ -1333,6 +1332,13 @@ pub fn render_main_frame(
                         canvas.blit(&icon, icon_x, icon_y);
                     }
 
+                    let selected = state.selected_shortcuts.contains(&orig_idx);
+                    if selected {
+                        canvas.fill_rect_alpha(icon_x, icon_y, icon_size, icon_size,
+                            RgbColor::new(100, 180, 255), 85);
+                        canvas.stroke_rect(icon_x - 1, icon_y - 1, icon_size + 2, icon_size + 2,
+                            RgbColor::new(80, 120, 180));
+                    }
                     if !show_title { continue; }
                     texts.push(TextDrawCmd {
                         text: item.name.clone(),
@@ -1341,7 +1347,8 @@ pub fn render_main_frame(
                         w: text_width,
                         h: 15,
                         color: {
-                            if item.use_default_color { crate::advanced::color(settings.text(Setting::DefaultColor)).unwrap_or(RgbColor::new(0,0,0)) }
+                            if selected { RgbColor::new(255, 255, 255) }
+                            else if item.use_default_color { crate::advanced::color(settings.text(Setting::DefaultColor)).unwrap_or(RgbColor::new(0,0,0)) }
                             else { item.text_color }
                         },
                         bold: false,
@@ -1349,6 +1356,7 @@ pub fn render_main_frame(
                         mnemonic: false,
                         multiline: false,
                         font_slot: Some(0),
+                        text_background: selected.then_some(RgbColor::new(0x0A, 0x24, 0x6A)),
                     });
                 }
                 {
@@ -1421,7 +1429,7 @@ pub fn render_main_frame(
                 align: TextAlign::Left,
                 mnemonic: false,
                 multiline: false,
-                font_slot: Some(2),
+                font_slot: Some(2), text_background: None,
             });
         }
     }
@@ -1454,7 +1462,7 @@ pub fn render_main_frame(
                 align: TextAlign::Left,
                 mnemonic: false,
                 multiline: false,
-                font_slot: None,
+                font_slot: None, text_background: None,
             });
         }
 
@@ -1495,7 +1503,7 @@ pub fn render_main_frame(
         texts.extend(tip_texts.into_iter().map(|(text, offset, bold)| TextDrawCmd {
             text, x: x + 10, y: y + offset, w: width - 20, h: 18,
             color: RgbColor::new(0,0,0), bold, align: TextAlign::Left,
-            mnemonic: false, multiline: false, font_slot: None,
+            mnemonic: false, multiline: false, font_slot: None, text_background: None,
         }));
     }
     // 离线截图保留菜单预览，运行时由独立窗口绘制。
@@ -1739,7 +1747,7 @@ fn render_generic_popup_menu_with_bar<A: Copy>(
             align: TextAlign::Left,
             mnemonic: true,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
 
         if item.has_separator_below && local_idx + 1 < visible_rows {
@@ -1974,7 +1982,7 @@ fn draw_classic_dialog_frame(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     // 右上角经典关闭按钮 [X]
@@ -2003,7 +2011,7 @@ fn draw_classic_dialog_frame(
         align: TextAlign::Center,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 }
 
@@ -2048,7 +2056,7 @@ fn draw_classic_button(
         align: TextAlign::Center,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 }
 
@@ -2084,7 +2092,7 @@ fn render_about_dialog(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
     texts.push(TextDrawCmd {
         text: "藏鲸阁软件工作室 版权所有(C)".to_string(),
@@ -2097,7 +2105,7 @@ fn render_about_dialog(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     // 3. 分组框【联系我们】
@@ -2121,7 +2129,7 @@ fn render_about_dialog(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     let links = [
@@ -2146,7 +2154,7 @@ fn render_about_dialog(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
     }
 
@@ -2162,7 +2170,7 @@ fn render_about_dialog(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     let bx = 152;
@@ -2200,7 +2208,7 @@ fn render_about_dialog(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: true,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     // 5. 底部分隔线与关闭按钮
@@ -2311,7 +2319,7 @@ fn render_category_manager(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
     }
 
@@ -2327,7 +2335,7 @@ fn render_category_manager(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     if let Some(sel_cat) = ctx.categories.get(selected_idx) {
@@ -2388,7 +2396,7 @@ fn render_column_sort_dialog(
         align: TextAlign::Left,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     let list_x = 12;
@@ -2442,7 +2450,7 @@ fn render_column_sort_dialog(
                 align: TextAlign::Left,
                 mnemonic: false,
                 multiline: false,
-                font_slot: None,
+                font_slot: None, text_background: None,
             });
         }
     }
@@ -2515,7 +2523,7 @@ fn render_edit_shortcut_dialog(
         align: TextAlign::Center,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     canvas.fill_rect(
@@ -2548,7 +2556,7 @@ fn render_edit_shortcut_dialog(
         align: TextAlign::Center,
         mnemonic: false,
         multiline: false,
-        font_slot: None,
+        font_slot: None, text_background: None,
     });
 
     // 主体分组外框
@@ -2602,7 +2610,7 @@ fn render_edit_shortcut_dialog(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: true,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
     } else {
         // 【常规】页签（1:1 复刻截图 6）
@@ -2627,7 +2635,7 @@ fn render_edit_shortcut_dialog(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
         canvas.fill_rect(116, 80, dw - 146, 22, RgbColor::new(255, 255, 255));
         canvas.stroke_3d_rect(
@@ -2653,7 +2661,7 @@ fn render_edit_shortcut_dialog(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
 
         canvas.draw_hline(26, dw - 26, 118, RgbColor::new(0xC0, 0xC0, 0xC0));
@@ -2669,7 +2677,7 @@ fn render_edit_shortcut_dialog(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
         draw_classic_button(canvas, texts, 146, 124, 42, 22, "转换", false);
         draw_classic_button(canvas, texts, 192, 124, 50, 22, "添加批", false);
@@ -2695,7 +2703,7 @@ fn render_edit_shortcut_dialog(
                     align: TextAlign::Left,
                     mnemonic: false,
                     multiline: false,
-                    font_slot: None,
+                    font_slot: None, text_background: None,
                 });
             }
             let iw = dw - 110;
@@ -2723,7 +2731,7 @@ fn render_edit_shortcut_dialog(
                 align: TextAlign::Left,
                 mnemonic: false,
                 multiline: false,
-                font_slot: None,
+                font_slot: None, text_background: None,
             });
         };
 
@@ -2786,7 +2794,7 @@ fn render_edit_shortcut_dialog(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
         draw_classic_button(canvas,texts,76,214,dw-110,22,"▼",ctx.hover_target==HitTarget::EditScPickColor);
         canvas.fill_rect(79,217,dw-135,16,if ed.use_default_color{RgbColor::new(0,0,0)}else{ed.text_color});
@@ -2823,7 +2831,7 @@ fn render_edit_shortcut_dialog(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
     }
 
@@ -2896,7 +2904,7 @@ fn render_skin_manager(
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: None,
+            font_slot: None, text_background: None,
         });
     }
 
@@ -2925,7 +2933,7 @@ fn render_skin_manager(
                 align: TextAlign::Left,
                 mnemonic: false,
                 multiline: false,
-                font_slot: None,
+                font_slot: None, text_background: None,
             });
         }
     }

@@ -14,7 +14,7 @@ thread_local! { static FRAME: RefCell<Option<Frame>> = const { RefCell::new(None
 
 fn text(text: String, x: i32, y: i32, width: i32, bold: bool, color: RgbColor) -> TextDrawCmd {
     TextDrawCmd { text, x, y, w: width, h: 18, color, bold, align: TextAlign::Left,
-        mnemonic: false, multiline: false, font_slot: None }
+        mnemonic: false, multiline: false, font_slot: None, text_background: None }
 }
 
 fn frame(label: &str, standard: bool, icon: Option<&RgbaSurface>, bytes: Option<u64>) -> Frame {

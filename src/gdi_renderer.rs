@@ -170,6 +170,20 @@ pub(crate) fn blit_canvas_with_gdi_texts(
                 if !cmd.mnemonic {
                     flags |= DT_NOPREFIX;
                 }
+                if let Some(background) = cmd.text_background {
+                    // 使用实际字体计算背景，不将蓝色铺满快捷方式的命中格子。
+                    let mut measured: RECT = std::mem::zeroed();
+                    DrawTextW(mem_dc, wide_text.as_ptr(), (wide_text.len()-1) as i32,
+                        &mut measured, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                    let width = (measured.right - measured.left).min(cmd.w).max(0);
+                    let height = (measured.bottom - measured.top).min(cmd.h).max(0);
+                    let left = cmd.x + if cmd.align == TextAlign::Center { (cmd.w-width)/2 } else { 0 };
+                    let top = cmd.y + (cmd.h-height)/2;
+                    let background_rect = RECT { left, top, right: left+width, bottom: top+height };
+                    let brush = CreateSolidBrush(background.to_colorref());
+                    FillRect(mem_dc, &background_rect, brush);
+                    DeleteObject(brush);
+                }
                 DrawTextW(
                     mem_dc,
                     wide_text.as_ptr(),
@@ -255,7 +269,7 @@ mod tests {
             align: TextAlign::Left,
             mnemonic: false,
             multiline: false,
-            font_slot: Some(0),
+            font_slot: Some(0), text_background: None,
         }];
         for points in 5..40 {
             let mut fonts = std::array::from_fn(|_| advanced::FontSetting::default());

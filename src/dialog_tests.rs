@@ -166,6 +166,24 @@ fn native_controls_and_editing_when_requested() {
                     assert_eq!((start, end), (0, 6), "{name}: Ctrl+A 应全选");
                 }
             }
+            if name == "shortcut" {
+                assert_eq!(IsWindowVisible(GetDlgItem(hwnd, native_dialogs::ID_EDIT_KIND)), 0);
+                for (index, kind) in [targets::TargetKind::File, targets::TargetKind::Folder,
+                    targets::TargetKind::System, targets::TargetKind::Web].into_iter().enumerate() {
+                    SendMessageW(hwnd, WM_COMMAND, (1460 + index) as usize, GetDlgItem(hwnd, 1460 + index as i32));
+                    assert_eq!(native_dialogs::edit_target_kind(hwnd), kind);
+                    assert_eq!(IsWindowVisible(GetDlgItem(hwnd, 1464)) != 0, index < 2);
+                }
+                native_dialogs::select_edit_target_kind(hwnd, targets::TargetKind::File);
+                capture(hwnd, &shots.join("shortcut-types.png"));
+                native_dialogs::switch_edit_tab_visibility(hwnd, 1);
+                assert_eq!(IsWindowVisible(GetDlgItem(hwnd, 1460)), 0);
+                native_dialogs::switch_edit_tab_visibility(hwnd, 0);
+                native_dialogs::update_edit_target_controls(hwnd);
+                assert_ne!(IsWindowVisible(GetDlgItem(hwnd, 1460)), 0);
+                assert_eq!(IsWindowVisible(GetDlgItem(hwnd, native_dialogs::ID_EDIT_KIND)), 0);
+                assert_paint_settles(hwnd, "shortcut-types");
+            }
             if name == "settings" {
                 for page in 0..advanced::PAGES.len() {
                     advanced_dialog::select_page(hwnd, page);
