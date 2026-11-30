@@ -615,7 +615,10 @@ fn is_native_modal(modal: &ActiveModal) -> bool {
 fn show_centered_modal(modal: ActiveModal) {
     let owner = APP_STATE.with(|cell| cell.try_borrow().ok()
         .and_then(|guard| guard.as_ref().map(|app| app.main_hwnd)));
-    if let Some(owner) = owner { unsafe { advanced_window::restore_docked(owner); } }
+    // 搜索是独立入口，不能恢复原本隐藏、最小化或贴边收起的主窗口。
+    if !matches!(modal, ActiveModal::Search(_)) {
+        if let Some(owner) = owner { unsafe { advanced_window::restore_docked(owner); } }
+    }
     if let ActiveModal::HotkeyManager(shortcut) = &modal {
         close_modal_window();
         hotkey_dialog::open(shortcut.as_deref());
@@ -702,7 +705,7 @@ fn show_centered_modal(modal: ActiveModal) {
                 y,
                 win_w,
                 win_h,
-                owner_hwnd,
+                if is_search { 0 } else { owner_hwnd },
                 0,
                 hinstance,
                 ptr::null(),
@@ -1027,7 +1030,10 @@ fn launch_typed_target(
                         submit_search(hwnd, SearchMode::Shortcuts, &query);
                     }
                     "/AH/" if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0
-                        && GetForegroundWindow() == hwnd => {
+                        && (GetForegroundWindow() == hwnd || APP_STATE.with(|cell| {
+                            cell.try_borrow().ok().is_some_and(|guard| guard.as_ref().is_some_and(|app|
+                                matches!(app.modal, ActiveModal::Search(_)) && app.modal_hwnd != 0))
+                        })) => {
                         advanced_window::hide_after_launch(hwnd, 2, false, false);
                     }
                     "/AH/" | "kstart:app-show" => {

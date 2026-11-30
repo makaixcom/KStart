@@ -275,7 +275,8 @@ pub unsafe fn dispatch(hwnd: HWND, id: i32, reported: Key) {
     let action = APP_STATE.with(|cell| {
         let guard = cell.try_borrow().ok()?;
         let app = guard.as_ref()?;
-        if !app.user_cfg.enable_hotkey || app.user_cfg.startup_lock || app.modal_hwnd != 0 {
+        if !app.user_cfg.enable_hotkey || app.user_cfg.startup_lock
+            || (app.modal_hwnd != 0 && !matches!(app.modal, crate::renderer::ActiveModal::Search(_))) {
             return None;
         }
         app.hotkey_cfg
@@ -539,4 +540,60 @@ fn text_events(mut text: &str) -> Vec<INPUT> {
         }
     }
     events
+}
+#[cfg(test)]
+mod search_window_tests {
+    use super::*;
+    #[test]
+    fn search_hotkey_preserves_main_visibility_when_requested() {
+        let Some(base) = std::env::var_os("KSTART_SEARCH_HOTKEY_UI_BASE") else { return; };
+        unsafe {
+            use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::Controls::*, UI::WindowsAndMessaging::*};
+            InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES,
+            });
+            let mut app=crate::AppState::new(base.into(),crate::renderer::ActivePopupMenu::None).unwrap();
+            app.user_cfg.enable_hotkey=true; app.user_cfg.startup_lock=false;
+            app.hotkey_cfg.bindings.clear();
+            let search=Key::parse("Ctrl+Alt+F11").unwrap();
+            let hide=Key::parse("Ctrl+Alt+F12").unwrap();
+            app.hotkey_cfg.bindings.push(("Ctrl+Alt+F11".into(),Binding::legacy("/Search/")));
+            app.hotkey_cfg.bindings.push(("Ctrl+Alt+F12".into(),Binding::legacy("/AH/")));
+            APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap()=Some(app));
+            let instance=GetModuleHandleW(std::ptr::null());
+            let class=crate::to_wide("KStartSearchHotkeyTest");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc:Some(DefWindowProcW),hInstance:instance,
+                lpszClassName:class.as_ptr(),..std::mem::zeroed() });
+            let modal_class=crate::to_wide(crate::MODAL_CLASS_NAME);
+            RegisterClassW(&WNDCLASSW { lpfnWndProc:Some(crate::modal_wnd_proc),hInstance:instance,
+                lpszClassName:modal_class.as_ptr(),..std::mem::zeroed() });
+            let main=CreateWindowExW(0,class.as_ptr(),class.as_ptr(),WS_OVERLAPPEDWINDOW,
+                40,40,440,700,0,0,instance,std::ptr::null());
+            assert_ne!(main,0);
+            APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().main_hwnd=main);
+            REGISTERED.with_borrow_mut(|keys| *keys=vec![(1,search),(2,hide)]);
+            for state in [SW_HIDE,SW_MINIMIZE,SW_SHOWNORMAL] {
+                ShowWindow(main,state);
+                let before=(IsWindowVisible(main),IsIconic(main));
+                dispatch(main,1,search);
+                let dialog=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+                assert_ne!(dialog,0);
+                assert_ne!(IsWindowVisible(dialog),0);
+                assert_eq!(GetWindow(dialog,GW_OWNER),0,"搜索应独立于主窗口");
+                assert_eq!((IsWindowVisible(main),IsIconic(main)),before,"搜索不能改变主窗口显隐状态");
+                crate::dialog_tests::assert_paint_settles(dialog,"hotkey-search");
+                if state==SW_SHOWNORMAL {
+                    SetForegroundWindow(dialog);
+                    dispatch(main,2,hide);
+                    assert!(IsWindowVisible(main)==0 || IsIconic(main)!=0,"搜索打开时主窗口隐藏快捷键仍应生效");
+                    assert_ne!(IsWindowVisible(dialog),0,"隐藏主窗口不应隐藏搜索");
+                }
+                crate::close_modal_window();
+            }
+            REGISTERED.with_borrow_mut(|keys|keys.clear());
+            DestroyWindow(main);
+            APP_STATE.with(|cell|*cell.try_borrow_mut().unwrap()=None);
+        }
+    }
 }
