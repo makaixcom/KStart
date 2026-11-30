@@ -1,5 +1,5 @@
 //! 用户配置、热键配置与文本解码模块
-//! 用户配置统一写入 `user/config.ini`，并兼容旧版分文件读取。
+//! 用户全局配置写入 `user/config.ini`，热键独立写入 `user/hotkey.ini`。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -264,6 +264,7 @@ mod position_tests {
         let result = config.save_to(&root, &HotkeyConfig::default(), &Verification::default());
         let loaded = UserConfig::load_from(&root);
         let _ = fs::remove_file(root.join("config.ini"));
+        let _ = fs::remove_file(root.join("hotkey.ini"));
         let _ = fs::remove_dir(&root);
         result.unwrap();
         assert_eq!(loaded.window_position, Some((-1800, 175)));
@@ -354,11 +355,7 @@ impl UserConfig {
 
     pub fn try_save(&self, base_dir: &Path) -> io::Result<()> {
         let user_dir = base_dir.join("user");
-        self.save_to(
-            &user_dir,
-            &HotkeyConfig::load_from(&user_dir),
-            &Verification::load(&user_dir),
-        )
+        self.save_config_to(&user_dir, &Verification::load(&user_dir))
     }
 
     pub(crate) fn save_to(
@@ -367,6 +364,11 @@ impl UserConfig {
         hotkeys: &HotkeyConfig,
         verification: &Verification,
     ) -> io::Result<()> {
+        hotkeys.save_to(user_dir)?;
+        self.save_config_to(user_dir, verification)
+    }
+
+    fn save_config_to(&self, user_dir: &Path, verification: &Verification) -> io::Result<()> {
         let skin_name = self.configured_skin.as_deref().unwrap_or("");
         let mut content = format!(
             "[Config]\r\n\
@@ -398,11 +400,6 @@ impl UserConfig {
             write_ini_value(&mut content, "WindowTop", &top.to_string());
         }
         self.advanced.write_ini(&mut content);
-        content.push_str("\r\n[Hotkeys]\r\n");
-        for (key, target) in &hotkeys.bindings {
-            let value = serde_json::to_string(target).map_err(io::Error::other)?;
-            write_ini_value(&mut content, key, &value);
-        }
         content.push_str("\r\n[Verification]\r\n");
         write_ini_value(&mut content, "Login", &verification.login);
         write_ini_value(&mut content, "Lock", &verification.lock);
@@ -439,7 +436,7 @@ impl UserConfig {
     }
 }
 
-/// 热键映射（`user/config.ini` 的 `[Hotkeys]` 节）。
+/// 热键映射（仅读写 `user/hotkey.ini`）。
 #[derive(Debug, Clone)]
 pub struct HotkeyConfig {
     /// 有序保存 `(key_event, shortcut_id_or_action)`
@@ -478,9 +475,6 @@ impl HotkeyConfig {
                 })
                 .collect(),
         };
-        if let Some(bindings) = read_ini_sections(user_dir).remove("hotkeys") {
-            return from_pairs(bindings);
-        }
         let path = user_dir.join("hotkey.ini");
         if let Ok(bytes) = fs::read(&path) {
             let text = decode_text_bytes(&bytes);
@@ -488,9 +482,7 @@ impl HotkeyConfig {
                 return from_pairs(bindings);
             }
             let pairs = parse_ini_pairs(&text);
-            if !pairs.is_empty() {
-                return from_pairs(pairs);
-            }
+            return from_pairs(pairs);
         }
         Self::default()
     }
@@ -503,7 +495,24 @@ impl HotkeyConfig {
 
     pub fn try_save(&self, base_dir: &Path) -> io::Result<()> {
         let user_dir = base_dir.join("user");
-        UserConfig::load_from(&user_dir).save_to(&user_dir, self, &Verification::load(&user_dir))
+        self.save_to(&user_dir)
+    }
+
+    /// 原子替换独立热键文件，空热键表也保留节名。
+    fn save_to(&self, user_dir: &Path) -> io::Result<()> {
+        let mut content = String::from("[Hotkeys]\r\n");
+        for (key, binding) in &self.bindings {
+            let value = serde_json::to_string(binding).map_err(io::Error::other)?;
+            write_ini_value(&mut content, key, &value);
+        }
+        fs::create_dir_all(user_dir)?;
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        let temp = user_dir.join(format!(".hotkey-{}-{}.tmp", std::process::id(),
+            SERIAL.fetch_add(1, Ordering::Relaxed)));
+        let result = fs::write(&temp, content)
+            .and_then(|_| fs::rename(&temp, user_dir.join("hotkey.ini")));
+        if result.is_err() { let _ = fs::remove_file(temp); }
+        result
     }
 
     /// 根据快捷方式 `id` 查找已绑定的键盘事件名称
@@ -531,5 +540,43 @@ impl HotkeyConfig {
                 existing.unwrap_or_else(|| crate::hotkeys::Binding::shortcut(shortcut_id)),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod hotkey_file_tests {
+    use super::*;
+    #[test]
+    fn ignores_config_hotkeys_and_only_saves_standalone_file() {
+        let root = std::env::temp_dir().join(format!("kstart-hotkey-source-{}", std::process::id()));
+        let user = root.join("user");
+        fs::create_dir_all(&user).unwrap();
+        let original = "[Config]\nWindowWidth=555\n[Hotkeys]\nCtrl+F9=/Search/\n";
+        fs::write(user.join("config.ini"), original).unwrap();
+        let loaded = HotkeyConfig::load(&root);
+        assert!(!loaded.bindings.iter().any(|(key,_)| key == "Ctrl+F9"));
+        let binding = crate::hotkeys::Binding { enabled: false, remark: "搜索热键".into(),
+            action: crate::hotkeys::Action::target(crate::targets::TargetKind::Launcher,
+                "/Search/".into(), String::new(), String::new()) };
+        let config = HotkeyConfig { bindings: vec![("Ctrl+F10".into(),binding)] };
+        config.try_save(&root).unwrap();
+        assert_eq!(fs::read_to_string(user.join("config.ini")).unwrap(),original);
+        let loaded=HotkeyConfig::load(&root);
+        assert_eq!(serde_json::to_value(&loaded.bindings[0].1).unwrap(),serde_json::to_value(&config.bindings[0].1).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn standalone_file_overrides_config_including_empty_bindings() {
+        let root = std::env::temp_dir().join(format!("kstart-hotkey-priority-{}", std::process::id()));
+        let user = root.join("user");
+        fs::create_dir_all(&user).unwrap();
+        fs::write(user.join("config.ini"), "[Hotkeys]\nCtrl+F9=/Search/\n").unwrap();
+        fs::write(user.join("hotkey.ini"), "Ctrl+F10=/AH/\n").unwrap();
+        let loaded=HotkeyConfig::load(&root);
+        assert_eq!(loaded.bindings[0].0,"Ctrl+F10");
+        HotkeyConfig { bindings: vec![] }.try_save(&root).unwrap();
+        assert!(HotkeyConfig::load(&root).bindings.is_empty());
+        assert!(fs::read_to_string(user.join("config.ini")).unwrap().contains("Ctrl+F9"));
+        fs::remove_dir_all(root).unwrap();
     }
 }

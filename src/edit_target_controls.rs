@@ -7,13 +7,21 @@ const FIRST: i32 = 1460;
 const PATH: i32 = 1464;
 
 pub unsafe fn populate(owner: HWND, font: HFONT) {
-    static LABELS: OnceLock<[Vec<u16>; 4]> = OnceLock::new();
-    let labels = LABELS.get_or_init(|| ["文件", "目录", "系统功能", "网页"].map(to_wide));
+    populate_buttons(owner, font, &[(FIRST,0),(FIRST+1,1),(FIRST+2,2),(FIRST+3,3)],68,80);
+    create_ctrl(owner, font, "BUTTON", "", 0, WS_TABSTOP | BS_PUSHBUTTON as u32,
+        206, 82, 72, 24, PATH);
+}
+
+/// 共用类型图标按钮与悬停说明。
+pub unsafe fn populate_buttons(owner: HWND, font: HFONT, buttons: &[(i32,usize)], x:i32, y:i32) {
+    static LABELS: OnceLock<[Vec<u16>; 5]> = OnceLock::new();
+    let labels = LABELS.get_or_init(|| ["文件", "目录", "系统功能", "网页", "输出文本"].map(to_wide));
     let tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, to_wide("tooltips_class32").as_ptr(),
         ptr::null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0,0,0,0, owner,0,0,ptr::null());
-    for (index, label) in labels.iter().enumerate() {
+    for (offset, &(id, index)) in buttons.iter().enumerate() {
+        let label = &labels[index];
         let button = create_ctrl(owner, font, "BUTTON", &String::from_utf16_lossy(&label[..label.len()-1]),
-            0, WS_TABSTOP | BS_OWNERDRAW as u32, 68 + index as i32 * 34, 80, 30, 28, FIRST + index as i32);
+            0, WS_TABSTOP | BS_OWNERDRAW as u32, x + offset as i32 * 34, y, 30, 28, id);
         if tip != 0 {
             let mut tool: TTTOOLINFOW = mem::zeroed();
             tool.cbSize = mem::size_of::<TTTOOLINFOW>() as u32;
@@ -25,8 +33,6 @@ pub unsafe fn populate(owner: HWND, font: HFONT) {
             }
         }
     }
-    create_ctrl(owner, font, "BUTTON", "", 0, WS_TABSTOP | BS_PUSHBUTTON as u32,
-        206, 82, 72, 24, PATH);
 }
 
 pub unsafe fn refresh(owner: HWND, general: bool) {
@@ -56,15 +62,9 @@ pub unsafe fn command(owner: HWND, id: i32) -> bool {
     let base=crate::APP_STATE.with(|cell| cell.try_borrow().ok()?.as_ref().map(|app|app.base_dir.clone()));
     let Some(base)=base else { return true; };
     let current=SendMessageW(GetDlgItem(owner,ID_EDIT_PATH_MODE),CB_GETCURSEL,0,0);
-    let mut rect=mem::zeroed(); GetWindowRect(GetDlgItem(owner,PATH), &mut rect);
-    let menu=CreatePopupMenu();
-    if menu==0 { return true; }
-    for (index,label) in ["相对路径", "绝对路径"].iter().enumerate() {
-        AppendMenuW(menu, MF_STRING | if current == (1-index) as isize { MF_CHECKED } else { 0 },
-            index+1, to_wide(label).as_ptr());
-    }
-    let choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,rect.left,rect.bottom,owner,ptr::null());
-    DestroyMenu(menu);
+    let mode=if current==1 { crate::targets::PathMode::Relative } else { crate::targets::PathMode::Absolute };
+    let Some(mode)=choose_path_mode(owner,GetDlgItem(owner,PATH),mode) else { return true; };
+    let choice=if mode==crate::targets::PathMode::Relative { 1 } else { 2 };
     if choice>0 {
         SendMessageW(GetDlgItem(owner,ID_EDIT_PATH_MODE),CB_SETCURSEL,(2-choice) as usize,0);
         normalize_edit_paths(owner,&base);
@@ -73,10 +73,30 @@ pub unsafe fn command(owner: HWND, id: i32) -> bool {
     true
 }
 
+/// 路径模式菜单按当前值打钩。
+pub unsafe fn choose_path_mode(owner:HWND,button:HWND,current:crate::targets::PathMode)->Option<crate::targets::PathMode> {
+    let mut rect=mem::zeroed(); GetWindowRect(button, &mut rect);
+    let menu=CreatePopupMenu();
+    if menu==0 { return None; }
+    for (index,label) in ["相对路径", "绝对路径"].iter().enumerate() {
+        AppendMenuW(menu, MF_STRING | if current == if index==0 { crate::targets::PathMode::Relative } else { crate::targets::PathMode::Absolute } { MF_CHECKED } else { 0 },
+            index+1, to_wide(label).as_ptr());
+    }
+    let choice=TrackPopupMenuEx(menu,TPM_RETURNCMD|TPM_NONOTIFY,rect.left,rect.bottom,owner,ptr::null());
+    DestroyMenu(menu);
+    match choice { 1=>Some(crate::targets::PathMode::Relative),2=>Some(crate::targets::PathMode::Absolute),_=>None }
+}
+
 pub unsafe fn draw(d: &DRAWITEMSTRUCT) -> bool {
     let index=d.CtlID as i32-FIRST;
     if !(0..4).contains(&index) { return false; }
     let selected=SendMessageW(GetDlgItem(GetParent(d.hwndItem),ID_EDIT_KIND),CB_GETCURSEL,0,0)==index as isize;
+    draw_type(d,index as usize,selected);
+    true
+}
+
+/// 自定义添加和热键编辑共用同一组图标及选中效果。
+pub unsafe fn draw_type(d: &DRAWITEMSTRUCT,index:usize,selected:bool) {
     let bg=if selected { 0x00E9C984 } else { crate::advanced_style::PAGE };
     let brush=CreateSolidBrush(bg); FillRect(d.hDC,&d.rcItem,brush); DeleteObject(brush as _);
     if selected || d.itemState & ODS_FOCUS != 0 {
@@ -99,7 +119,8 @@ pub unsafe fn draw(d: &DRAWITEMSTRUCT) -> bool {
         Ellipse(d.hDC,x+4,y,x+12,y+16);
         MoveToEx(d.hDC,x,y+8,ptr::null_mut()); LineTo(d.hDC,x+16,y+8);
         SelectObject(d.hDC,old_brush); SelectObject(d.hDC,old_pen); DeleteObject(pen);
-    } else if let Some(icon)=&icons[index as usize] {
+    } else if index < 3 && icons[index].is_some() {
+        let icon=icons[index].as_ref().unwrap();
         blit_surface_on_bg(d.hDC,icon,x,y,16,16,[bg as u8,(bg>>8) as u8,(bg>>16) as u8]);
     } else {
         // 缺失外部贴图时绘制文件、目录和系统图标，保持纯图标入口。
@@ -114,6 +135,10 @@ pub unsafe fn draw(d: &DRAWITEMSTRUCT) -> bool {
                 MoveToEx(d.hDC,x+5,y+9,ptr::null_mut()); LineTo(d.hDC,x+11,y+9);
             }
             1 => { Rectangle(d.hDC,x+1,y+3,x+8,y+7); Rectangle(d.hDC,x+1,y+6,x+15,y+14); }
+            4 => {
+                MoveToEx(d.hDC,x+2,y+2,ptr::null_mut()); LineTo(d.hDC,x+14,y+2);
+                MoveToEx(d.hDC,x+8,y+2,ptr::null_mut()); LineTo(d.hDC,x+8,y+15);
+            }
             _ => {
                 for row in 0..2 { for col in 0..2 {
                     Rectangle(d.hDC,x+1+col*8,y+1+row*8,x+7+col*8,y+7+row*8);
@@ -123,5 +148,4 @@ pub unsafe fn draw(d: &DRAWITEMSTRUCT) -> bool {
         SelectObject(d.hDC,old_brush); SelectObject(d.hDC,old_pen);
         DeleteObject(fill); DeleteObject(pen);
     }
-    true
 }

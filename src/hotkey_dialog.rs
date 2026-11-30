@@ -37,6 +37,8 @@ const FILE: i32 = 1320;
 const FOLDER: i32 = 1321;
 const SYSTEM: i32 = 1322;
 const TEXT: i32 = 1323;
+const WEB: i32 = 1324;
+const PICK: i32 = 1325;
 const CONTROLS: i32 = 1330;
 const TEXT_BODY: i32 = 1331;
 const TAB: i32 = 1340;
@@ -94,6 +96,8 @@ struct Editor {
     initial_args: String,
     initial_start: String,
     used_keys: Vec<Key>,
+    selected_kind: Option<TargetKind>,
+    path_mode: PathMode,
 }
 
 enum Dialog {
@@ -464,6 +468,8 @@ unsafe fn edit(hwnd: HWND, manager: &mut Manager, index: Option<usize>, shortcut
         initial_link: String::new(),
         initial_args: String::new(),
         initial_start: String::new(),
+        selected_kind: None,
+        path_mode: PathMode::Absolute,
         used_keys: manager
             .config
             .bindings
@@ -501,8 +507,13 @@ unsafe fn edit(hwnd: HWND, manager: &mut Manager, index: Option<usize>, shortcut
             Action::Text { .. } => editor.initial_link = action.caption().into(),
         }
     }
+    if editor.action.is_none() { editor.selected_kind=Some(TargetKind::File); }
+    editor.path_mode=editor_kind(&editor,&editor.initial_link).path_mode(&editor.initial_link).unwrap_or_else(|| {
+        if APP_STATE.with(|cell|cell.try_borrow().ok().is_some_and(|guard|guard.as_ref().is_some_and(|app|
+            app.user_cfg.advanced.enabled(crate::advanced::Key::RelativePaths)))) { PathMode::Relative } else { PathMode::Absolute }
+    });
     hotkeys::clear(manager.main);
-    let result = show(hwnd, "设置热键", (442, 224), Dialog::Editor(editor));
+    let result = show(hwnd, "设置热键", (442, 256), Dialog::Editor(editor));
     let Some(Dialog::Editor(editor)) = result else {
         hotkeys::sync(manager.main);
         return;
@@ -538,55 +549,33 @@ unsafe fn edit(hwnd: HWND, manager: &mut Manager, index: Option<usize>, shortcut
 unsafe fn populate_editor(hwnd: HWND, editor: &Editor) {
     let key = field(hwnd, KEY, "热键", &editor.key, 23, 128);
     SetWindowSubclass(key, Some(capture_key), 1, 0);
-    let tooltip_class = to_wide("tooltips_class32");
-    let tooltip = CreateWindowExW(
-        WS_EX_TOOLWINDOW,
-        tooltip_class.as_ptr(),
-        ptr::null(),
-        WS_POPUP | TTS_ALWAYSTIP,
-        0,
-        0,
-        0,
-        0,
-        hwnd,
-        0,
-        GetModuleHandleW(ptr::null()),
-        ptr::null(),
-    );
-    static TITLES: OnceLock<[Vec<u16>; 4]> = OnceLock::new();
-    let titles = TITLES.get_or_init(|| ICONS.map(|(_, _, title)| to_wide(title)));
-    for (index, &(id, _, title)) in ICONS.iter().enumerate() {
-        let control = create_ctrl(
-            hwnd,
-            font(),
-            "BUTTON",
-            title,
-            0,
-            WS_TABSTOP | BS_OWNERDRAW as u32,
-            318 + index as i32 * 27,
-            22,
-            25,
-            24,
-            id,
-        );
-        if tooltip != 0 && control != 0 {
-            let mut tool: TTTOOLINFOW = mem::zeroed();
-            tool.cbSize = mem::size_of::<TTTOOLINFOW>() as u32;
-            tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-            tool.hwnd = hwnd;
-            tool.uId = control as usize;
-            tool.lpszText = titles[index].as_ptr().cast_mut();
-            SendMessageW(tooltip, TTM_ADDTOOLW, 0, &tool as *const _ as LPARAM);
-        }
-    }
-    field(hwnd, LINK, "链接", &editor.initial_link, 55, 320);
-    button(hwnd, CONVERT, "转换", 383, 54, 44);
-    field(hwnd, ARGS, "参数", &editor.initial_args, 87, 369);
-    field(hwnd, START, "起始", &editor.initial_start, 119, 369);
-    field(hwnd, REMARK, "备注", &editor.remark, 151, 369);
-    button(hwnd, IDOK, "确定", 272, 190, 73);
-    button(hwnd, IDCANCEL, "取消", 354, 190, 73);
+    crate::edit_target_controls::populate_buttons(hwnd,font(),&[(TEXT,4)],398,21);
+    label(hwnd,-1,"类型",15,59,40);
+    crate::edit_target_controls::populate_buttons(hwnd,font(),&[(FILE,0),(FOLDER,1),(SYSTEM,2),(WEB,3)],55,53);
+    button(hwnd,CONVERT,"",193,55,78);
+    button(hwnd,PICK,"选文件…",282,55,84);
+    field(hwnd, LINK, "链接", &editor.initial_link, 87, 369);
+    field(hwnd, ARGS, "参数", &editor.initial_args, 119, 369);
+    field(hwnd, START, "起始", &editor.initial_start, 151, 369);
+    field(hwnd, REMARK, "备注", &editor.remark, 183, 369);
+    button(hwnd, IDOK, "确定", 272, 222, 73);
+    button(hwnd, IDCANCEL, "取消", 354, 222, 73);
+    refresh_editor_types(hwnd,editor);
     SetFocus(key);
+}
+
+unsafe fn refresh_editor_types(hwnd:HWND,editor:&Editor) {
+    let kind=editor_kind(editor,&get_ctrl_text(hwnd,LINK));
+    let selected=if matches!(editor.action,Some(Action::Text { .. })) { TEXT } else {
+        match kind { TargetKind::File=>FILE,TargetKind::Folder=>FOLDER,TargetKind::Web=>WEB,_=>SYSTEM }
+    };
+    SetPropW(hwnd,to_wide("KStartHotkeyType").as_ptr(),selected as isize);
+    for id in [FILE,FOLDER,SYSTEM,WEB,TEXT] { InvalidateRect(GetDlgItem(hwnd,id),ptr::null(),0); }
+    let file=matches!(kind,TargetKind::File|TargetKind::Folder) && selected!=TEXT;
+    ShowWindow(GetDlgItem(hwnd,CONVERT),if file { SW_SHOW } else { SW_HIDE });
+    ShowWindow(GetDlgItem(hwnd,PICK),if selected!=TEXT && kind!=TargetKind::Web { SW_SHOW } else { SW_HIDE });
+    set_ctrl_text(hwnd,CONVERT,if editor.path_mode==PathMode::Relative { "相对路径" } else { "绝对路径" });
+    set_ctrl_text(hwnd,PICK,match kind { TargetKind::Folder=>"选目录…",TargetKind::File=>"选文件…",_=>"选择功能…" });
 }
 
 unsafe extern "system" fn capture_key(
@@ -654,12 +643,26 @@ unsafe fn set_target(hwnd: HWND, editor: &mut Editor, action: Action, args: &str
     set_ctrl_text(hwnd, LINK, &editor.initial_link);
     set_ctrl_text(hwnd, ARGS, args);
     set_ctrl_text(hwnd, START, start);
+    if let Action::Target { kind, path_mode, .. } = &action {
+        editor.selected_kind=Some(*kind);
+        if let Some(mode)=path_mode { editor.path_mode=*mode; }
+    }
     editor.action = Some(action);
+    refresh_editor_types(hwnd,editor);
 }
 
 unsafe fn editor_command(hwnd: HWND, editor: &mut Editor, id: i32) {
     match id {
-        FILE | FOLDER => {
+        PICK => {
+            let kind=editor_kind(editor,&get_ctrl_text(hwnd,LINK));
+            if !matches!(kind,TargetKind::File|TargetKind::Folder) {
+                if let Some(choice)=choose_system(hwnd) {
+                    set_target(hwnd,editor,Action::target(choice.kind,choice.target.into(),choice.args.into(),String::new()),choice.args,"");
+                    if get_ctrl_text(hwnd,REMARK).is_empty() { set_ctrl_text(hwnd,REMARK,choice.label); }
+                }
+                return;
+            }
+            let id=if kind==TargetKind::Folder { FOLDER } else { FILE };
             let path = if id == FILE {
                 crate::pick_file_dialog(hwnd, "添加文件", &[("所有文件", "*.*")])
             } else {
@@ -671,17 +674,7 @@ unsafe fn editor_command(hwnd: HWND, editor: &mut Editor, id: i32) {
                 } else {
                     TargetKind::Folder
                 };
-                let relative = APP_STATE
-                    .with(|cell| {
-                        cell.try_borrow().ok().and_then(|guard| {
-                            guard.as_ref().map(|app| {
-                                app.user_cfg
-                                    .advanced
-                                    .enabled(crate::advanced::Key::RelativePaths)
-                            })
-                        })
-                    })
-                    .unwrap_or(false);
+                let relative = editor.path_mode==PathMode::Relative;
                 let to_display = |path: &std::path::Path| {
                     let expanded = path.to_string_lossy();
                     if relative {
@@ -701,19 +694,11 @@ unsafe fn editor_command(hwnd: HWND, editor: &mut Editor, id: i32) {
                 set_target(hwnd, editor, action, &args, &start);
             }
         }
-        SYSTEM => {
-            if let Some(choice) = choose_system(hwnd) {
-                let action = Action::target(
-                    choice.kind,
-                    choice.target.into(),
-                    choice.args.into(),
-                    String::new(),
-                );
-                set_target(hwnd, editor, action, choice.args, "");
-                if get_ctrl_text(hwnd, REMARK).is_empty() {
-                    set_ctrl_text(hwnd, REMARK, choice.label);
-                }
-            }
+        FILE | FOLDER | SYSTEM | WEB => {
+            let kind=match id { FOLDER=>TargetKind::Folder,SYSTEM=>TargetKind::System,WEB=>TargetKind::Web,_=>TargetKind::File };
+            let args=get_ctrl_text(hwnd,ARGS);
+            let start=get_ctrl_text(hwnd,START);
+            set_target(hwnd,editor,Action::target(kind,get_ctrl_text(hwnd,LINK),args.clone(),start.clone()),&args,&start);
         }
         TEXT => {
             let existing = match &editor.action {
@@ -748,18 +733,9 @@ unsafe fn editor_command(hwnd: HWND, editor: &mut Editor, id: i32) {
             if !matches!(kind, TargetKind::File | TargetKind::Folder) {
                 return;
             }
-            let choices = [("转换成相对路径(&X)", false), ("转换成绝对路径(&J)", false)];
-            let Some(selection) = crate::popup::choose(hwnd, GetDlgItem(hwnd, id), &choices, 188)
-            else {
-                return;
-            };
-            let mode = if selection == 0 {
-                PathMode::Relative
-            } else {
-                PathMode::Absolute
-            };
+            let Some(mode)=crate::edit_target_controls::choose_path_mode(hwnd,GetDlgItem(hwnd,id),editor.path_mode) else { return; };
             let start = get_ctrl_text(hwnd, START);
-            let converted = targets::convert_path(&editor.base, link.trim(), mode).zip(
+            let converted = (if link.trim().is_empty() { Some(String::new()) } else { targets::convert_path(&editor.base, link.trim(), mode) }).zip(
                 if start.trim().is_empty() {
                     Some(String::new())
                 } else {
@@ -767,6 +743,7 @@ unsafe fn editor_command(hwnd: HWND, editor: &mut Editor, id: i32) {
                 },
             );
             if let Some((link, start)) = converted {
+                editor.path_mode=mode;
                 let args = get_ctrl_text(hwnd, ARGS);
                 set_target(
                     hwnd,
@@ -802,6 +779,17 @@ unsafe fn editor_command(hwnd: HWND, editor: &mut Editor, id: i32) {
                 crate::advanced_runtime::message(hwnd, "请输入链接或选择热键目标。");
                 return;
             }
+            let kind=editor_kind(editor,&link);
+            let (link,start)=if matches!(kind,TargetKind::File|TargetKind::Folder)
+                && !(link==editor.initial_link && matches!(editor.action,Some(Action::Text { .. }))) {
+                let converted=targets::convert_path(&editor.base,link.trim(),editor.path_mode).zip(
+                    if start.trim().is_empty() { Some(String::new()) } else { targets::convert_path(&editor.base,start.trim(),editor.path_mode) });
+                let Some(paths)=converted else {
+                    crate::advanced_runtime::message(hwnd,"无法转换路径，请检查目标和起始目录或选择绝对路径。");
+                    return;
+                };
+                paths
+            } else { (link,start) };
             let unchanged_text =
                 link == editor.initial_link && matches!(&editor.action, Some(Action::Text { .. }));
             if !unchanged_text
@@ -827,6 +815,7 @@ unsafe fn editor_command(hwnd: HWND, editor: &mut Editor, id: i32) {
 }
 
 fn editor_kind(editor: &Editor, path: &str) -> TargetKind {
+    if let Some(kind)=editor.selected_kind { return kind; }
     if path == editor.initial_link {
         if let Some(Action::Target { kind, .. }) = &editor.action {
             return *kind;
@@ -1205,7 +1194,12 @@ fn icons() -> &'static [Option<RgbaSurface>; 4] {
 
 unsafe fn draw_item(draw: &DRAWITEMSTRUCT) -> bool {
     let id = draw.CtlID as i32;
-    if !(FILE..=TEXT).contains(&id) && id != FILTER {
+    if let Some(index)=[FILE,FOLDER,SYSTEM,WEB,TEXT].iter().position(|&value|value==id) {
+        let selected=GetPropW(GetParent(draw.hwndItem),to_wide("KStartHotkeyType").as_ptr())==id as isize;
+        crate::edit_target_controls::draw_type(draw,index,selected);
+        return true;
+    }
+    if id != FILTER {
         return false;
     }
     let button = (FILE..=TEXT).contains(&id);
@@ -1460,6 +1454,61 @@ mod system_icon_tests {
                     .find(|item| item.id == store.shortcuts[0].id).unwrap();
                 assert!(item.custom_icon_16.is_some(), "{label} 保存的图标路径无法重新加载");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod editor_ui_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool,Ordering};
+    static MENU_OK:AtomicBool=AtomicBool::new(false);
+    unsafe extern "system" fn check_menu(hwnd:HWND,_:u32,id:usize,_:u32) {
+        KillTimer(hwnd,id);
+        let window=crate::dialog_tests::menu_window();
+        if window!=0 {
+            let menu=SendMessageW(window,0x01e1,0,0);
+            MENU_OK.store(GetMenuItemCount(menu)==2
+                && GetMenuState(menu,1,MF_BYPOSITION)&MF_CHECKED!=0
+                && GetMenuState(menu,0,MF_BYPOSITION)&MF_CHECKED==0,Ordering::Relaxed);
+        }
+        EndMenu();
+    }
+    #[test]
+    fn editor_types_and_path_menu_when_requested() {
+        let Some(base)=std::env::var_os("KSTART_HOTKEY_EDITOR_UI_BASE") else { return; };
+        let base=PathBuf::from(base);
+        unsafe {
+            InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize:mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC:ICC_LISTVIEW_CLASSES|ICC_TAB_CLASSES });
+            crate::dialog_tests::enable(true);
+            for modifying in [false,true] {
+                let editor=Editor { base:base.clone(),key:"Ctrl+F10".into(),
+                    action:modifying.then(||Action::target(TargetKind::File,"D:\\example.exe".into(),String::new(),String::new())),
+                    remark:String::new(),enabled:true,initial_link:if modifying { "D:\\example.exe".into() } else { String::new() },
+                    initial_args:String::new(),initial_start:String::new(),used_keys:vec![],
+                    selected_kind:Some(TargetKind::File),path_mode:PathMode::Absolute };
+                let shot=base.join(if modifying { "hotkey-modify-types.png" } else { "hotkey-add-types.png" });
+                crate::dialog_tests::queue(move |hwnd| {
+                    for id in [FILE,FOLDER,SYSTEM,WEB,TEXT] { assert_ne!(GetDlgItem(hwnd,id),0); }
+                    assert_eq!(get_ctrl_text(hwnd,CONVERT),"绝对路径");
+                    assert_ne!(IsWindowVisible(GetDlgItem(hwnd,CONVERT)),0);
+                    crate::dialog_tests::capture(hwnd,&shot);
+                    MENU_OK.store(false,Ordering::Relaxed);
+                    SetTimer(hwnd,99,100,Some(check_menu));
+                    SendMessageW(hwnd,WM_COMMAND,CONVERT as usize,0);
+                    assert!(MENU_OK.load(Ordering::Relaxed),"菜单应有两行并勾选绝对路径");
+                    for (id,has_path) in [(WEB,false),(SYSTEM,false),(FOLDER,true),(FILE,true)] {
+                        SendMessageW(hwnd,WM_COMMAND,id as usize,0);
+                        assert_eq!(GetPropW(hwnd,to_wide("KStartHotkeyType").as_ptr()),id as isize);
+                        assert_eq!(IsWindowVisible(GetDlgItem(hwnd,CONVERT))!=0,has_path);
+                    }
+                    crate::dialog_tests::assert_paint_settles(hwnd,"hotkey-type-editor");
+                    PostMessageW(hwnd,WM_COMMAND,IDCANCEL as usize,0);
+                });
+                assert!(show(0,"热键编辑验证",(442,256),Dialog::Editor(editor)).is_none());
+            }
+            crate::dialog_tests::enable(false);
         }
     }
 }
