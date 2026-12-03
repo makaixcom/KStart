@@ -190,6 +190,19 @@ fn native_controls_and_editing_when_requested() {
                     assert_paint_settles(hwnd, &format!("settings-{page}"));
                     RedrawWindow(hwnd, ptr::null(), 0, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_ERASE);
                     capture(hwnd, &shots.join(format!("settings-{page}.png")));
+                    if page==5 {
+                        assert_eq!(native_dialogs::get_ctrl_text(hwnd,2600),"启动程序时自动检查升级");
+                        assert_eq!(native_dialogs::get_ctrl_text(hwnd,2601),"发现可升级时安静地升级（不提示）");
+                        assert_ne!(IsWindowVisible(GetDlgItem(hwnd,2600)),0);
+                        SendMessageW(GetDlgItem(hwnd,2600),BM_SETCHECK,1,0);
+                        SendMessageW(GetDlgItem(hwnd,2601),BM_SETCHECK,1,0);
+                        let draft=advanced_dialog::read(hwnd,advanced::AdvancedSettings::default(),&[]).unwrap().0;
+                        assert!(draft.enabled(Setting::CheckUpdates));
+                        assert!(draft.enabled(Setting::AutoInstallUpdates));
+                        advanced_dialog::reset_page(hwnd);
+                        assert_eq!(SendMessageW(GetDlgItem(hwnd,2600),BM_GETCHECK,0,0),0);
+                        assert_eq!(SendMessageW(GetDlgItem(hwnd,2601),BM_GETCHECK,0,0),0);
+                    }
                 }
             }
             if name == "shortcut" {

@@ -55,20 +55,20 @@ cargo test --locked
 
 ## 自动发布 Windows Release
 
-仓库内置 [Windows Release 工作流](.github/workflows/windows-release.yml)。推送以 `v` 开头的版本标签后，GitHub Actions 会在 Windows 环境运行测试、编译 x64 发行版、打包程序和资源，并将 ZIP 与 SHA-256 校验文件上传到对应 Release。
+仓库内置 [Windows Release 工作流](.github/workflows/windows-release.yml)。只需修改 `Cargo.toml` 中 `[package]` 的 `version`，提交并推送到 GitHub 的默认分支；工作流检测到版本号变化后，自动运行测试、编译 x64 发行版、打包、创建同名标签并发布 Release。标签不带 `v`，例如版本 `0.3.4` 对应标签 `0.3.4`。`Cargo.lock` 的工作区版本由 CI 自动同步，本地运行 Cargo 也会同步，无需手动改第二处。
 
-先提交并推送代码，再发布标签，例如：
+例如，将版本号改为 `0.3.4`，然后正常提交并推送代码，无需运行 `git tag`。若需手动推送标签，也可以在提交代码后执行：
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag 0.3.4
+git push origin 0.3.4
 ```
 
-发布新版本时使用新的标签；带连字符的标签（例如 `v0.2.0-beta.1`）会标记为预发布。建议同步更新 `Cargo.toml` 中的版本号并提交 `Cargo.lock`。
+普通提交未改变版本号时不会自动发布；已有同版本标签（包括历史 `v` 标签）时跳过自动发布，不会移动或覆盖旧标签。发布新版本应递增版本号；带连字符的版本（例如 `0.4.0-beta.1`）会标记为预发布。自动发布只在默认分支运行；修改本地文件尚未提交推送时不会创建标签。测试或打包失败时不会创建自动标签，可在 Actions 中重跑失败的运行。
 
-Release 正文由 [更新说明脚本](scripts/generate-release-notes.ps1) 自动生成，汇总最近的祖先版本标签到当前标签之间的非合并提交，并附完整比较链接。首个版本汇总全部历史。提交标题使用 `feat: 新增功能`、`fix: 修复问题`（也支持 `bugfix:`）、`perf: 性能优化`、`docs: 文档更新`，会分别归类；支持 `feat(search): 搜索功能` 等作用域。带 `!`（如 `feat!: 调整配置格式`）或正文含 `BREAKING CHANGE:` 的提交单列为不兼容变更。其他提交归入“其他更新”，不会丢失。重跑同一标签的工作流会重新生成正文并更新附件；手动修改的 Release 正文会被覆盖。
+Release 正文由 [更新说明脚本](scripts/generate-release-notes.ps1) 自动生成，汇总最近的祖先版本标签到当前标签之间的非合并提交，并附完整比较链接。首个版本汇总全部历史。提交标题使用 `feat: 新增功能`、`fix: 修复问题`（也支持 `bugfix:`）、`perf: 性能优化`、`docs: 文档更新`，会分别归类；支持 `feat(search): 搜索功能` 等作用域。带 `!`（如 `feat!: 调整配置格式`）或正文含 `BREAKING CHANGE:` 的提交单列为不兼容变更。其他提交归入“其他更新”，不会丢失。同一份说明还会完整写入 `version.json` 的 `notes`。已有 Release 会跳过发布，不覆盖正文或附件。
 
-也可以在仓库 **Actions → Windows Release → Run workflow** 手动编译：选择普通分支时只生成可下载的构建产物；选择版本标签时会创建或更新该标签的 Release。工作流使用仓库自带的 `GITHUB_TOKEN`，不需要另填个人令牌；仓库或组织需允许 GitHub Actions 及相应的仓库写入权限。
+也可以在仓库 **Actions → Windows Release → Run workflow** 手动编译：选择普通分支时只生成可下载的构建产物；选择版本标签时会创建尚未发布的 Release，已有 Release 跳过。工作流使用仓库自带的 `GITHUB_TOKEN`，不需要另填个人令牌；仓库或组织需允许 GitHub Actions 及相应的仓库写入权限。
 
 发行包不会包含开发目录里的 `user/`，首次运行会生成默认数据。工作流上传前会运行 [打包脚本](scripts/package-windows.ps1)。
 
@@ -106,3 +106,14 @@ Release 正文由 [更新说明脚本](scripts/generate-release-notes.ps1) 自�
 ## 致谢
 
 感谢原版音速启动及皮肤作者。本仓库保留皮肤包自带的作者说明；其中的第三方皮肤、图标及其他素材权利归原作者所有，使用或再分发时请遵守各自授权。
+## 程序升级
+
+“高级选项 → 其他”提供“检查升级”设置，位于“KStart 的快捷方式”前。两个选项默认关闭，点击“确定”后保存到 `user/config.ini` 的 `[Advanced]`：`check_updates` 控制启动时后台检查；`auto_install_updates` 控制发现新版本后安静下载、校验、替换并重启。安静升级需同时启用启动检查。仅开启自动检查时，发现新版才展示升级描述；无更新或联网失败不弹窗。手动检查仍展示升级窗口并由用户开始升级。锁定且禁止退出时暂不自动安装。
+
+在“关于本软件”中点击“检查升级”，查看 GitHub 最新正式 Release 的版本和更新说明，再点击“开始升级”。程序在后台下载 Windows x64 ZIP、验证同一 Release 的 SHA256、解压，随后退出并由独立的隐藏 PowerShell 进程替换发行文件、重启。`user/` 数据不参与替换；替换失败会尝试恢复旧文件并显示错误。旧文件和日志保留在系统临时目录的 `kstart-update-*` 中。安装目录需要可写，下载需要能访问 GitHub，并依赖系统 Windows PowerShell。
+
+版本号由 `Cargo.toml` 的 `package.version` 在编译时内置，无需另存配置。发布只需修改这个版本号并提交推送到默认分支，自动生成同名无 `v` 标签。打包脚本会检查标签与源码版本一致。Release 应携带 `KStart-0.3.4-windows-x64.zip`、同名 `.zip.sha256` 和 `version.json`，现有发布工作流会生成这些文件。生成版本文件前会核对 ZIP、校验文件与版本；版本文件中的升级描述与 Release 正文使用完全相同的更新说明。
+
+客户端读取固定地址 `https://github.com/makaixcom/KStart/releases/latest/download/version.json`，不查询 GitHub Releases API。版本文件包含 `version`、`notes`、`download_url`、`sha256` 和 `release_url`。窗口展示当前版本、最新版本和可滚动、可选择复制的完整升级描述，并提供查看 Release 页面入口；只在远端三段数字版本更高时启用“开始升级”。草稿和预发布不参与，历史带 `v` 的版本仍兼容识别。网络失败、文件缺失、JSON 或字段无效会明确报错，不会误报已是最新版本。首次发布带此功能的正式版前，固定地址尚无版本文件时需要手动下载。
+
+离线升级脚本验证：`pwsh -File scripts/test-updater.ps1`；版本文件与附件一致性验证：`pwsh -File scripts/test-version-metadata.ps1`；自动发布规则验证：`pwsh -File scripts/test-release-version.ps1`。原生升级窗口回归：设置 `KSTART_UPDATE_UI=1` 后运行 `cargo test --offline update::tests -- --test-threads=1`，覆盖长中文描述、版本比较、失败状态、消息循环及窗口缩放。可设置 `KSTART_UPDATE_SHOT` 为截图输出绝对路径。

@@ -73,6 +73,8 @@ pub enum Key {
     AutoBackup,
     Priority,
     MemoryLimit,
+    CheckUpdates,
+    AutoInstallUpdates,
 }
 
 #[derive(Clone, Copy)]
@@ -254,6 +256,8 @@ pub const FIELDS: [&[Field]; 6] = [
         field!(TrayCategory, "使用以下类别", FieldKind::Category),
     ],
     &[
+        check!(CheckUpdates, "启动程序时自动检查升级"),
+        check!(AutoInstallUpdates, "发现可升级时安静地升级（不提示）"),
         field!(AutoBackup, "正常退出时自动备份", FieldKind::Check(false)),
         field!(
             Priority,
@@ -375,8 +379,6 @@ impl AdvancedSettings {
     pub(crate) fn write_ini(&self, output: &mut String) {
         use crate::config::write_ini_value as write;
         output.push_str("\r\n[Advanced]\r\n");
-        write(output, "check_updates", "0");
-        write(output, "auto_install_updates", "0");
         for field in FIELDS.iter().flat_map(|page| page.iter()) {
             let value = match field.kind {
                 FieldKind::Skin => continue,

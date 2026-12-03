@@ -149,6 +149,8 @@ const POSITIONS: [&[(i32, i32, i32, i32)]; 6] = [
     ],
     &[(153, 35, 336, 0), (153, 70, 201, 0)],
     &[
+        (153, 41, 336, 0),
+        (153, 64, 336, 0),
         (366, 212, 126, 0),
         (153, 332, 336, 104),
         (153, 360, 336, 192),
@@ -169,6 +171,7 @@ const SECTIONS: &[(usize, &str, i32)] = &[
     (2, "音量控制", 295),
     (2, "清空回收站", 345),
     (3, "颜色", 48),
+    (5, "检查升级", 15),
     (5, "KStart 的快捷方式", 91),
     (5, "数据备份与恢复", 184),
     (5, "验证", 245),
@@ -237,7 +240,6 @@ pub unsafe fn populate(
         for (index, field) in fields.iter().enumerate() {
             let id = field_id(page, index);
             let (x, y, width, label_width) = POSITIONS[page][index];
-            let y=if page==5{y-74}else{y};
             let label = field_label(field);
             if matches!(field.kind, FieldKind::Category) {
                 create_ctrl(
@@ -371,8 +373,7 @@ pub unsafe fn populate(
             }
         }
     }
-    for &(id, page, label, x, y, width) in ACTIONS {
-        let y=if page==5{y-74}else{y};
+    for &(id, _, label, x, y, width) in ACTIONS {
         create_ctrl(
             hwnd,
             font,
@@ -426,7 +427,7 @@ fn section_rows(page: usize) -> impl Iterator<Item = (&'static str, i32)> {
     SECTIONS
         .iter()
         .filter(move |&&(section, _, _)| section == page)
-        .map(move |&(_, name, y)| (name, if page==5{y-74}else{y}))
+        .map(|&(_, name, y)| (name, y))
 }
 
 unsafe fn load_page(hwnd: HWND, page: usize, settings: &AdvancedSettings) {

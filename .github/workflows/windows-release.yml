@@ -2,19 +2,48 @@ name: Windows Release
 
 on:
   push:
+    branches:
+      - '**'
     tags:
-      - 'v*'
+      - '[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-release-${{ github.ref }}
+  group: windows-release
   cancel-in-progress: false
 
 jobs:
+  version:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch
+    runs-on: windows-2022
+    outputs:
+      build: ${{ steps.version.outputs.build }}
+      publish: ${{ steps.version.outputs.publish }}
+      create_tag: ${{ steps.version.outputs.create_tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 检查版本变更及已有标签
+        id: version
+        shell: pwsh
+        env:
+          RELEASE_EVENT: ${{ github.event_name }}
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+          RELEASE_BEFORE: ${{ github.event.before }}
+        run: |
+          $result = & ./scripts/resolve-release-version.ps1 -EventName $env:RELEASE_EVENT -RefType $env:RELEASE_REF_TYPE -RefName $env:RELEASE_REF_NAME -Before $env:RELEASE_BEFORE
+          foreach ($property in $result.PSObject.Properties) { "$($property.Name)=$($property.Value)" >> $env:GITHUB_OUTPUT }
+
   build:
+    needs: version
+    if: needs.version.outputs.build == 'true'
     runs-on: windows-2022
     timeout-minutes: 30
     permissions:
@@ -36,6 +65,15 @@ jobs:
       - name: 验证更新说明生成
         run: '& ./scripts/test-release-notes.ps1'
 
+      - name: 验证升级脚本
+        run: '& ./scripts/test-updater.ps1'
+
+      - name: 验证自动发布规则
+        run: '& ./scripts/test-release-version.ps1'
+
+      - name: 验证升级元数据及附件一致性
+        run: '& ./scripts/test-version-metadata.ps1'
+
       - name: 准备 Rust 工具链
         run: |
           rustup toolchain install stable --profile minimal
@@ -44,6 +82,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustup target add x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 同步工作区版本到锁文件
+        # 只修改 Cargo.toml 版本时，自动同步 Cargo.lock 的工作区包版本。
+        run: cargo update --workspace
 
       - name: 运行测试
         # Shell 图标与 GDI 回归共享进程资源，串行运行避免并行时偶发提取失败。
@@ -54,10 +96,33 @@ jobs:
 
       - name: 打包程序及皮肤资源
         id: package
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_PUBLISH: ${{ needs.version.outputs.publish }}
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { 'manual-' + $env:GITHUB_SHA.Substring(0, 7) }
+          $version = if ($env:RELEASE_PUBLISH -eq 'true') { $env:RELEASE_VERSION } else { 'manual-' + $env:GITHUB_SHA.Substring(0, 7) }
           & ./scripts/package-windows.ps1 -Version $version
           "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: 准备本地版本标签
+        if: needs.version.outputs.create_tag == 'true'
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          git tag $env:RELEASE_VERSION $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 生成分类更新说明
+        if: needs.version.outputs.publish == 'true'
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          & ./scripts/generate-release-notes.ps1 -Tag $env:RELEASE_VERSION -Repository $env:GITHUB_REPOSITORY -OutputPath (Join-Path $env:RUNNER_TEMP 'release-notes.md')
+
+      - name: 生成包含升级描述的版本文件
+        if: needs.version.outputs.publish == 'true'
+        run: |
+          & ./scripts/generate-version-metadata.ps1 -NotesPath (Join-Path $env:RUNNER_TEMP 'release-notes.md') -Repository $env:GITHUB_REPOSITORY
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v7.0.2
@@ -66,26 +131,30 @@ jobs:
           path: |
             dist/*.zip
             dist/*.sha256
+            dist/version.json
           if-no-files-found: error
 
-      - name: 生成分类更新说明
-        if: github.ref_type == 'tag'
-        run: |
-          & ./scripts/generate-release-notes.ps1 -Tag $env:GITHUB_REF_NAME -Repository $env:GITHUB_REPOSITORY -OutputPath (Join-Path $env:RUNNER_TEMP 'release-notes.md')
-
-      - name: 发布 GitHub Release
-        if: github.ref_type == 'tag'
+      - name: 为已验证的版本创建标签
+        if: needs.version.outputs.create_tag == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          gh api "repos/$env:GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$env:RELEASE_VERSION" -f "sha=$env:GITHUB_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 发布 GitHub Release
+        if: needs.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $tag = $env:RELEASE_VERSION
           $notes = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           $files = @(Get-ChildItem -LiteralPath dist -File | ForEach-Object { $_.FullName })
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file $notes
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release upload $tag @files --repo $env:GITHUB_REPOSITORY --clobber
+            Write-Host "Release $tag 已存在，跳过发布，不覆盖正文和附件。"
           } else {
             $options = @('--repo', $env:GITHUB_REPOSITORY, '--verify-tag', '--notes-file', $notes, '--title', "KStart $tag")
             if ($tag.Contains('-')) { $options += '--prerelease' }

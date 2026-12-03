@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory)]
-    [ValidatePattern('^v[A-Za-z0-9][A-Za-z0-9._-]*$')]
+    [ValidatePattern('^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$')]
     [string]$Tag,
     [Parameter(Mandatory)]
     [string]$OutputPath,
@@ -23,7 +23,7 @@ $commit = Invoke-ReleaseGit -GitArguments @('rev-parse', '--verify', "refs/tags/
 $parents = (Invoke-ReleaseGit -GitArguments @('rev-list', '--parents', '-n', '1', $commit)) -split ' '
 $previous = $null
 if ($parents.Count -gt 1) {
-    $candidate = & git -c "safe.directory=$RepositoryPath" -C $RepositoryPath describe --tags --abbrev=0 --match 'v[0-9]*' $parents[1] 2>$null
+    $candidate = & git -c "safe.directory=$RepositoryPath" -C $RepositoryPath describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' --match 'v[0-9]*' $parents[1] 2>$null
     if ($LASTEXITCODE -eq 0) { $previous = $candidate }
 }
 $range = if ($previous) { "$previous..$commit" } else { $commit }

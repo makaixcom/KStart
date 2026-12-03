@@ -7,6 +7,7 @@
 //! - 四大自绘弹出菜单（主菜单、皮肤快捷菜单、内容区空白右键菜单、快捷方式图标 12 项右键菜单）
 
 mod about_dialog;
+mod update;
 mod optional_icons {
     include!(concat!(env!("OUT_DIR"), "/optional_icons.rs"));
 }
@@ -3838,6 +3839,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
         WM_COMMAND => {
             let ctrl_id = (wparam & 0xFFFF) as u16 as i32;
             let notif = ((wparam >> 16) & 0xFFFF) as u16 as u32;
+            if ctrl_id == update::CHECK { update::show(hwnd); return 0; }
             if advanced_runtime::command(hwnd, ctrl_id, notif) {
                 return 0;
             }
@@ -4608,6 +4610,7 @@ fn main() {
         });
 
         schedule_runtime::startup(hwnd);
+        update::startup(hwnd);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
             if schedule_reminder::handle_message(&msg) { continue; }

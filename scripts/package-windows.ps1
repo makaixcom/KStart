@@ -10,6 +10,11 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $executable = if ([IO.Path]::IsPathRooted($BinaryPath)) { $BinaryPath } else { Join-Path $projectRoot $BinaryPath }
 if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "找不到待打包程序：$executable" }
+if (!$Version.StartsWith('manual-')) {
+    $manifest = Get-Content -LiteralPath (Join-Path $projectRoot 'Cargo.toml') -Raw
+    $packageVersion = [regex]::Match($manifest, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+    if ($Version -cne $packageVersion) { throw 'Release 标签必须与 Cargo.toml 的内置版本号完全一致（不带 v），请先更新版本再编译' }
+}
 $outputRoot = if ([IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory } else { Join-Path $projectRoot $OutputDirectory }
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 $packageName = "KStart-$Version-windows-x64"

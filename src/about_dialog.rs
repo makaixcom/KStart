@@ -34,6 +34,8 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT) {
     create_ctrl(hwnd, font, "EDIT", DESCRIPTION, WS_EX_CLIENTEDGE,
         WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
         155, 214, 355, 154, INTRO);
+    create_ctrl(hwnd, font, "BUTTON", "检查升级", 0, WS_TABSTOP,
+        310, 374, 98, 26, crate::update::CHECK);
     create_ctrl(hwnd, font, "BUTTON", "关闭", 0, WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
         420, 374, 78, 26, IDCANCEL);
 }

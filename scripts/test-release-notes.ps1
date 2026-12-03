@@ -38,3 +38,14 @@ Assert-Notes ($breakingSection.Contains('修改接口') -and $breakingSection.Co
 & $generator -Tag v0.2.0 -RepositoryPath $fixture -OutputPath $output
 Assert-Notes ((Get-Content -LiteralPath $output -Raw) -ceq $notes) '重跑应生成相同结果。'
 Write-Output '更新说明验证通过：首版、版本范围、标签别名、全部分类、作用域、不兼容标记、中文与重复生成。'
+Invoke-FixtureGit -GitArguments @('commit', '--allow-empty', '--quiet', '-m', 'feat: 使用纯数字版本')
+Invoke-FixtureGit -GitArguments @('tag', '0.3.0')
+& $generator -Tag 0.3.0 -RepositoryPath $fixture -OutputPath $output
+$notes = Get-Content -LiteralPath $output -Raw
+Assert-Notes ($notes.Contains('使用纯数字版本') -and !$notes.Contains('最初版本') -and $notes.Contains('/compare/v0.2.0')) '无 v 标签应能接续历史带 v 标签。'
+Invoke-FixtureGit -GitArguments @('commit', '--allow-empty', '--quiet', '-m', 'fix: 新版修复')
+Invoke-FixtureGit -GitArguments @('tag', '0.4.0')
+& $generator -Tag 0.4.0 -RepositoryPath $fixture -OutputPath $output
+$notes = Get-Content -LiteralPath $output -Raw
+Assert-Notes ($notes.Contains('/compare/0.3.0...0.4.0') -and $notes.Contains('新版修复') -and !$notes.Contains('使用纯数字版本')) '连续无 v 标签应正确选取上个版本。'
+Write-Output '无 v 标签和历史 v 标签迁移验证通过。'
