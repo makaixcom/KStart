@@ -3,7 +3,10 @@ use crate::{
     native_dialogs::{create_ctrl, set_ctrl_text},
     to_wide,
 };
-use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, sync::mpsc};
+#[cfg(test)]
+use kstart::updater::parse_metadata;
+use kstart::updater::{version, PreparedUpdate, Release, Status};
+use std::sync::mpsc;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::{GetStockObject, COLOR_BTNFACE},
@@ -14,17 +17,11 @@ pub const CHECK: i32 = 1710;
 const START: i32 = 1711;
 const TEXT: i32 = 1712;
 const VIEW_RELEASE: i32 = 1713;
-#[derive(Clone, Debug, serde::Deserialize)]
-struct Release {
-    version: String,
-    notes: String,
-    download_url: String,
-    sha256: String,
-    release_url: String,
-}
+const PROGRESS: i32 = 1714;
 enum Event {
     Checked(Result<Release, String>),
-    Prepared(Result<PathBuf, String>),
+    Prepared(Result<PreparedUpdate, String>),
+    Progress(Status),
 }
 struct State {
     rx: mpsc::Receiver<Event>,
@@ -33,115 +30,6 @@ struct State {
     busy: bool,
     background: bool,
     quiet: bool,
-}
-fn powershell() -> Command {
-    let mut cmd = Command::new("powershell.exe");
-    cmd.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-    ]);
-    cmd.creation_flags(0x08000000);
-    cmd
-}
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
-}
-fn run(script: &str) -> Result<String, String> {
-    // 直接输出异常消息，避免 PowerShell 重定向错误时产生难读的 CLIXML。
-    let out = powershell().args(["-Command", &format!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; try {{\n{script}\n}} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}")])
-        .output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .trim_start_matches('\u{feff}')
-        .to_owned())
-}
-fn version(value: &str) -> Option<[u64; 3]> {
-    let parts: Vec<_> = value
-        .strip_prefix('v')
-        .unwrap_or(value)
-        .split('.')
-        .collect();
-    if parts.len() != 3
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || !p.bytes().all(|c| c.is_ascii_digit()))
-    {
-        return None;
-    }
-    Some([
-        parts[0].parse().ok()?,
-        parts[1].parse().ok()?,
-        parts[2].parse().ok()?,
-    ])
-}
-fn parse_metadata(text: &str) -> Result<Release, String> {
-    let release: Release = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("version.json 格式或字段错误：{e}"))?;
-    if version(&release.version).is_none() {
-        return Err("version.json 的 version 必须是三段数字版本（兼容历史 v 前缀）".into());
-    }
-    if release.notes.trim().is_empty() {
-        return Err("version.json 缺少有效的升级描述 notes".into());
-    }
-    if release.sha256.len() != 64 || !release.sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err("version.json 的 sha256 必须是 64 位十六进制值".into());
-    }
-    let base = "https://github.com/makaixcom/KStart/releases";
-    if release.release_url != format!("{base}/tag/{}", release.version)
-        || release.download_url
-            != format!(
-                "{base}/download/{0}/KStart-{0}-windows-x64.zip",
-                release.version
-            )
-    {
-        return Err(
-            "version.json 的下载地址或 Release 地址与版本不一致，或不属于 KStart 仓库".into(),
-        );
-    }
-    Ok(release)
-}
-fn prepare(release: &Release) -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = std::env::temp_dir().join(format!(
-        "kstart-update-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-    ));
-    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    let result = (|| {
-        // Windows PowerShell 5.1 需要 BOM 才能正确读取脚本中的中文。
-        std::fs::write(
-            dir.join("prepare.ps1"),
-            format!("\u{feff}{}", include_str!("../scripts/update-prepare.ps1")),
-        )
-        .map_err(|e| e.to_string())?;
-        std::fs::write(
-            dir.join("apply.ps1"),
-            format!("\u{feff}{}", include_str!("../scripts/update-apply.ps1")),
-        )
-        .map_err(|e| e.to_string())?;
-        run(&format!(
-            "& {} -ZipUrl {} -ExpectedHash {} -Stage {} -Target {} -ExeName {}",
-            quote(&dir.join("prepare.ps1").to_string_lossy()),
-            quote(&release.download_url),
-            quote(&release.sha256),
-            quote(&dir.to_string_lossy()),
-            quote(&exe.parent().ok_or("找不到程序目录")?.to_string_lossy()),
-            quote(&exe.file_name().ok_or("找不到程序名")?.to_string_lossy())
-        ))?;
-        Ok(dir.clone())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    result
 }
 pub unsafe fn show(owner: HWND) {
     show_window(owner, true);
@@ -163,6 +51,13 @@ unsafe fn show_window(owner: HWND, check_network: bool) {
     create_window(owner, check_network, false, false);
 }
 unsafe fn create_window(owner: HWND, check_network: bool, background: bool, quiet: bool) {
+    use windows_sys::Win32::UI::Controls::{
+        InitCommonControlsEx, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX,
+    };
+    InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_PROGRESS_CLASS,
+    });
     let class = to_wide("KStartUpdateDialogClass");
     let instance = GetModuleHandleW(std::ptr::null());
     let wc = WNDCLASSW {
@@ -217,9 +112,23 @@ unsafe fn create_window(owner: HWND, check_network: bool, background: bool, quie
         12,
         12,
         500,
-        270,
+        250,
         TEXT,
     );
+    let progress = create_ctrl(
+        hwnd,
+        font,
+        "msctls_progress32",
+        "",
+        0,
+        0,
+        12,
+        274,
+        488,
+        10,
+        PROGRESS,
+    );
+    ShowWindow(progress, SW_HIDE);
     SendMessageW(
         GetDlgItem(hwnd, TEXT),
         windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
@@ -278,8 +187,7 @@ unsafe fn create_window(owner: HWND, check_network: bool, background: bool, quie
     }
     if check_network {
         std::thread::spawn(move || {
-            let result = run(include_str!("../scripts/read-update-metadata.ps1"))
-                .and_then(|s| parse_metadata(&s));
+            let result = kstart::updater::check();
             let _ = worker.send(Event::Checked(result));
         });
     }
@@ -329,10 +237,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     (*p).busy = true;
                     EnableWindow(GetDlgItem(hwnd, START), 0);
+                    EnableWindow(GetDlgItem(hwnd, IDCANCEL), 0);
+                    ShowWindow(GetDlgItem(hwnd, PROGRESS), SW_SHOW);
                     set_ctrl_text(hwnd,TEXT,"正在下载、校验并解压更新，请稍候。完成后将自动退出并重启。\r\n用户配置和快捷方式会保留。");
                     let tx = (*p).tx.clone();
+                    let quiet = (*p).quiet;
                     std::thread::spawn(move || {
-                        let _ = tx.send(Event::Prepared(prepare(&release)));
+                        let progress = tx.clone();
+                        let result = kstart::updater::launch(&release, quiet, move |status| {
+                            let _ = progress.send(Event::Progress(status));
+                        });
+                        let _ = tx.send(Event::Prepared(result));
                     });
                 }
             }
@@ -360,6 +275,27 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 }
                 let exits = matches!(&event, Event::Prepared(Ok(_)));
                 let result: Result<(), String> = match event {
+                    Event::Progress(status) => {
+                        let percent = match status.phase {
+                            kstart::updater::Phase::Downloading => status
+                                .total
+                                .filter(|&n| n > 0)
+                                .map(|n| status.downloaded.saturating_mul(80) / n)
+                                .unwrap_or(0)
+                                .min(80),
+                            kstart::updater::Phase::Verifying => 85,
+                            kstart::updater::Phase::Extracting => 90,
+                            _ => 100,
+                        };
+                        SendMessageW(
+                            GetDlgItem(hwnd, PROGRESS),
+                            windows_sys::Win32::UI::Controls::PBM_SETPOS,
+                            percent as usize,
+                            0,
+                        );
+                        set_ctrl_text(hwnd,TEXT,&format!("{}\r\n\r\n用户配置和快捷方式会保留。更新准备完成后，KStart 将退出并自动重启。",status.message));
+                        Ok(())
+                    }
                     Event::Checked(result) => result.and_then(|release| {
                         (*p).release = None;
                         EnableWindow(GetDlgItem(hwnd, START), 0);
@@ -388,17 +324,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         EnableWindow(GetDlgItem(hwnd, START), i32::from(latest > current));
                         Ok(())
                     }),
-                    Event::Prepared(result) => result.and_then(|dir| {
-                        let mut cmd = powershell();
-                        cmd.arg("-File")
-                            .arg(dir.join("apply.ps1"))
-                            .arg("-Stage")
-                            .arg(&dir)
-                            .arg("-ProcessId")
-                            .arg(std::process::id().to_string());
-                        if (*p).quiet {
-                            cmd.arg("-Silent");
-                        }
+                    Event::Prepared(result) => result.and_then(|update| {
                         let (main, locked) = crate::APP_STATE
                             .with(|c| {
                                 c.try_borrow().ok().and_then(|g| {
@@ -417,7 +343,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         if locked {
                             return Err("请先解除主窗口锁定，再开始升级。".into());
                         }
-                        cmd.spawn().map_err(|e| e.to_string())?;
+                        update.commit()?;
                         // 退出流程可能同步销毁本窗口，返回后不得再次访问窗口状态。
                         crate::request_main_close(main, true);
                         Ok(())
@@ -429,6 +355,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         return 0;
                     }
                     (*p).busy = false;
+                    EnableWindow(GetDlgItem(hwnd, IDCANCEL), 1);
                     (*p).release = None;
                     EnableWindow(GetDlgItem(hwnd, START), 0);
                     EnableWindow(GetDlgItem(hwnd, VIEW_RELEASE), 0);
@@ -540,27 +467,6 @@ mod tests {
         assert_eq!(version(&metadata("v9.0.0").version), version("9.0.0"));
     }
     #[test]
-    fn metadata_network_error_is_readable() {
-        let error = run(&format!(
-            "function Invoke-WebRequest {{ throw '离线断网测试' }}\n{}",
-            include_str!("../scripts/read-update-metadata.ps1")
-        ))
-        .unwrap_err();
-        assert!(error.contains("读取升级版本文件失败"), "{error}");
-        assert!(error.contains("离线断网测试"), "{error}");
-        assert!(!error.contains("CLIXML"));
-    }
-    #[test]
-    fn metadata_reader_preserves_utf8() {
-        let json=serde_json::json!({"version":"9.0.0","notes":"中文升级描述\n修复 \"引号\" 与 C:\\工具",
-            "sha256":"a".repeat(64),
-            "download_url":"https://github.com/makaixcom/KStart/releases/download/9.0.0/KStart-9.0.0-windows-x64.zip",
-            "release_url":"https://github.com/makaixcom/KStart/releases/tag/9.0.0"}).to_string();
-        let text=run(&format!("function Invoke-WebRequest {{ [pscustomobject]@{{RawContentStream=[IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes({}))}} }}\n{}",quote(&json),include_str!("../scripts/read-update-metadata.ps1"))).unwrap();
-        let release = parse_metadata(&text).unwrap();
-        assert_eq!(release.notes, "中文升级描述\n修复 \"引号\" 与 C:\\工具");
-    }
-    #[test]
     fn generated_metadata_when_requested() {
         let Some(path) = std::env::var_os("KSTART_VERSION_FIXTURE") else {
             return;
@@ -620,6 +526,28 @@ mod tests {
             crate::dialog_tests::assert_paint_settles(hwnd, "缩小后的升级对话框");
             if let Some(path) = std::env::var_os("KSTART_UPDATE_SHOT") {
                 crate::dialog_tests::capture(hwnd, std::path::Path::new(&path));
+            }
+            ShowWindow(GetDlgItem(hwnd, PROGRESS), SW_SHOW);
+            (*p).tx
+                .send(Event::Progress(Status {
+                    phase: kstart::updater::Phase::Downloading,
+                    message: "正在下载更新：12.0 / 24.0 MB".into(),
+                    downloaded: 12 * 1024 * 1024,
+                    total: Some(24 * 1024 * 1024),
+                }))
+                .unwrap();
+            SendMessageW(hwnd, WM_TIMER, 1, 0);
+            assert!(crate::native_dialogs::get_ctrl_text(hwnd, TEXT).contains("12.0 / 24.0 MB"));
+            assert_eq!(
+                SendMessageW(GetDlgItem(hwnd, PROGRESS), PBM_GETPOS, 0, 0),
+                40
+            );
+            crate::dialog_tests::assert_paint_settles(hwnd, "下载进度窗口");
+            if let Some(path) = std::env::var_os("KSTART_UPDATE_SHOT") {
+                crate::dialog_tests::capture(
+                    hwnd,
+                    &std::path::Path::new(&path).with_file_name("update-progress.png"),
+                );
             }
             for v in [env!("CARGO_PKG_VERSION"), "0.0.0"] {
                 (*p).tx.send(Event::Checked(Ok(metadata(v)))).unwrap();
