@@ -131,6 +131,7 @@ pub unsafe fn install(hwnd: HWND, custom: bool) {
         bounds.bottom - bounds.top,
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
     );
+    center_on_screen(hwnd);
 }
 
 pub unsafe fn skin_split(hwnd: HWND) -> i32 {
@@ -317,6 +318,21 @@ mod tests {
     }
 }
 
+/// 应用弹窗统一在所属显示器工作区居中，不依赖主窗口的位置。
+pub unsafe fn center_on_screen(hwnd: HWND) {
+    let owner = GetParent(hwnd);
+    let monitor = MonitorFromWindow(if owner != 0 { owner } else { hwnd }, MONITOR_DEFAULTTONEAREST);
+    let mut info: MONITORINFO = mem::zeroed();
+    info.cbSize = mem::size_of_val(&info) as u32;
+    let mut rect: RECT = mem::zeroed();
+    if GetMonitorInfoW(monitor, &mut info) == 0 || GetWindowRect(hwnd, &mut rect) == 0 { return; }
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    let work = info.rcWork;
+    SetWindowPos(hwnd, 0, work.left + ((work.right-work.left-w)/2).max(0),
+        work.top + ((work.bottom-work.top-h)/2).max(0), 0, 0,
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 /// 在窗口自身处理交互缩放，不修改系统“拖动时显示窗口内容”设置。
 pub unsafe fn install_live_resize(hwnd: HWND) {
     // 页内控件与标签页是同级窗口。合成绘制时标签页必须在底层并裁掉同级控件区域，
@@ -349,6 +365,7 @@ pub unsafe fn install_live_resize(hwnd: HWND) {
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
     SetWindowSubclass(hwnd,Some(live_resize_proc),0x4b534c,0);
+    center_on_screen(hwnd);
 }
 unsafe extern "system" fn live_resize_proc(
     hwnd: HWND, msg:u32, wp:WPARAM, lp:LPARAM, id:usize, _:usize,

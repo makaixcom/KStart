@@ -5,7 +5,7 @@ use crate::{
     to_wide,
     web_metadata::{self, Metadata},
 };
-use std::{cell::RefCell, mem, path::PathBuf, ptr, sync::mpsc};
+use std::{cell::RefCell, path::PathBuf, ptr, sync::mpsc};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     Graphics::Gdi::*,
@@ -166,18 +166,8 @@ unsafe fn populate(hwnd: HWND) {
         bottom: 222,
     };
     AdjustWindowRectEx(&mut rect, GetWindowLongW(hwnd, GWL_STYLE) as u32, 0, 0);
-    let mut owner: windows_sys::Win32::Foundation::RECT = mem::zeroed();
-    GetWindowRect(GetParent(hwnd), &mut owner);
-    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-    SetWindowPos(
-        hwnd,
-        0,
-        owner.left + (owner.right - owner.left - w) / 2,
-        owner.top + (owner.bottom - owner.top - h) / 2,
-        w,
-        h,
-        SWP_NOZORDER,
-    );
+    SetWindowPos(hwnd, 0, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+        SWP_NOMOVE | SWP_NOZORDER);
     crate::dialog_layout::install(hwnd, false);
     EnableWindow(GetDlgItem(hwnd, IDOK), 0);
     SetTimer(hwnd, 1, 100, None);
@@ -192,8 +182,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     if msg == WM_INITDIALOG {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
         populate(hwnd);
+        #[cfg(test)]
+        crate::dialog_tests::arm(hwnd);
         return 0;
     }
+    #[cfg(test)]
+    if msg == WM_TIMER && crate::dialog_tests::step(hwnd, wp) { return 1; }
     if msg == WM_CLOSE || msg == WM_COMMAND && wp as u16 as i32 == IDCANCEL {
         EndDialog(hwnd, IDCANCEL as isize);
         return 1;
@@ -201,6 +195,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     let Some(cell) = proc_state(hwnd) else {
         return 0;
     };
+    if matches!(msg, WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN) {
+        SetBkColor(wp as HDC, GetSysColor(COLOR_BTNFACE));
+        SetTextColor(wp as HDC, GetSysColor(COLOR_BTNTEXT));
+        return GetSysColorBrush(COLOR_BTNFACE);
+    }
     if msg == WM_DRAWITEM {
         let draw = &*(lp as *const DRAWITEMSTRUCT);
         if draw.CtlID == ICON as u32 {
@@ -335,4 +334,36 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         return 1;
     }
     0
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    #[test]
+    fn hyperlink_layout_and_screen_center_when_requested() {
+        let Some(base) = std::env::var_os("KSTART_WEB_UI_BASE") else { return; };
+        let base = PathBuf::from(base);
+        crate::dialog_tests::enable(true);
+        unsafe {
+            let owner = CreateWindowExW(0, to_wide("STATIC").as_ptr(), to_wide("测试主窗体").as_ptr(),
+                WS_POPUP, 20, 20, 200, 100, 0, 0, GetModuleHandleW(ptr::null()), ptr::null());
+            let shot = base.join("shots/web-link.png");
+            crate::dialog_tests::queue(move |hwnd| {
+                let mut rect = std::mem::zeroed(); GetWindowRect(hwnd, &mut rect);
+                let mut info: MONITORINFO = std::mem::zeroed(); info.cbSize = std::mem::size_of_val(&info) as u32;
+                GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut info);
+                assert!((rect.left+rect.right-info.rcWork.left-info.rcWork.right).abs() <= 1);
+                assert!((rect.top+rect.bottom-info.rcWork.top-info.rcWork.bottom).abs() <= 1);
+                assert_eq!(get_ctrl_text(hwnd, URL), "");
+                assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(GetDlgItem(hwnd, IDOK)), 0);
+                assert!(proc_state(hwnd).unwrap().borrow().icon.is_some(), "必须显示地球图标");
+                crate::dialog_tests::assert_paint_settles(hwnd, "屏幕居中的添加超链接");
+                crate::dialog_tests::capture(hwnd, &shot);
+                SendMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+            });
+            assert!(show(owner, base).is_none());
+            DestroyWindow(owner);
+        }
+        crate::dialog_tests::enable(false);
+    }
 }

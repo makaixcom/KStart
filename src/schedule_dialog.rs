@@ -16,7 +16,6 @@ use windows_sys::Win32::{
         WindowsAndMessaging::*,
     },
 };
-const SS_ETCHEDFRAME: u32 = 0x12;
 const SS_CENTER: u32 = 1;
 const MANAGER_TIMER: usize = 32;
 const LIST: i32 = 1701;
@@ -257,7 +256,15 @@ unsafe fn ctrl(
     style: u32,
     ex: u32,
 ) -> HWND {
-    create_ctrl(hwnd, s.font, class, text, ex, style, x, y, w, h, id)
+    let control = create_ctrl(hwnd, s.font, class, text, ex, style, x, y, w, h, id);
+    // 背景只绘制未被同级表单占用的区域，点击也不能抢走输入焦点。
+    if (1697..=1698).contains(&id) {
+        SetWindowLongW(control, GWL_STYLE,
+            (GetWindowLongW(control, GWL_STYLE) as u32 | WS_CLIPSIBLINGS) as i32);
+        SetWindowPos(control, HWND_BOTTOM, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    control
 }
 unsafe fn label(hwnd: HWND, s: &State, text: &str, x: i32, y: i32, w: i32) {
     ctrl(hwnd, s, "STATIC", text, -1, x, y, w, 18, 0, 0);
@@ -505,19 +512,7 @@ unsafe fn init(hwnd: HWND, s: &State, dialog: &Dialog) {
     );
     match dialog {
         Dialog::Manager { .. } => {
-            ctrl(
-                hwnd,
-                s,
-                "STATIC",
-                "",
-                1699,
-                14,
-                10,
-                512,
-                34,
-                SS_ETCHEDFRAME as u32,
-                0,
-            );
+            // 按钮直接放在对话框上，避免同级背景窗口遮挡按钮。
             for (index, (id, title)) in [
                 (ADD, "添加"),
                 (DELETE, "删除"),
@@ -527,7 +522,7 @@ unsafe fn init(hwnd: HWND, s: &State, dialog: &Dialog) {
             .iter()
             .enumerate()
             {
-                tool(hwnd, s, title, *id, 27 + index as i32 * 70, 14, 65);
+                button(hwnd, s, title, *id, 27 + index as i32 * 70, 14, 65);
             }
             list(
                 hwnd,
@@ -577,27 +572,27 @@ unsafe fn init(hwnd: HWND, s: &State, dialog: &Dialog) {
             ctrl(
                 hwnd,
                 s,
-                "BUTTON",
+                "STATIC",
                 "执行类型",
-                -1,
+                1697,
                 8,
                 154,
                 258,
                 220,
-                BS_GROUPBOX as u32,
+                0x0d, // SS_OWNERDRAW：静态分组背景不能获取焦点。
                 0,
             );
             ctrl(
                 hwnd,
                 s,
-                "BUTTON",
+                "STATIC",
                 "执行时间",
-                -1,
+                1698,
                 274,
                 154,
                 193,
                 220,
-                BS_GROUPBOX as u32,
+                0x0d, // SS_OWNERDRAW
                 0,
             );
             let positions = [
@@ -788,7 +783,7 @@ unsafe fn init(hwnd: HWND, s: &State, dialog: &Dialog) {
                 16,
                 368,
                 116,
-                BS_GROUPBOX as u32,
+                BS_OWNERDRAW as u32,
                 0,
             );
             label(hwnd, s, "链接：", 40, 42, 40);
@@ -1716,6 +1711,34 @@ unsafe fn draw_sound_button(dc: HDC, mut area: RECT, preview: bool, pressed: boo
     }
 }
 
+/// 目标入口图标在内存绘制，不依赖可选图片目录。
+unsafe fn draw_target_icon(dc: HDC, x: i32, y: i32, id: i32) {
+    let saved = SaveDC(dc);
+    SetViewportOrgEx(dc, x, y, ptr::null_mut());
+    let pen = CreatePen(PS_SOLID, 1, 0x00b07020);
+    SelectObject(dc, pen);
+    SelectObject(dc, GetStockObject(NULL_BRUSH));
+    match id {
+        FILE => {
+            Rectangle(dc, 4, 1, 13, 15);
+            for y in [5, 8, 11] { MoveToEx(dc, 6, y, ptr::null_mut()); LineTo(dc, 11, y); }
+        }
+        FOLDER => {
+            let fill = CreateSolidBrush(0x0080ddff);
+            SelectObject(dc, fill);
+            Rectangle(dc, 1, 5, 15, 14); Rectangle(dc, 1, 3, 7, 6);
+            SelectObject(dc, GetStockObject(NULL_BRUSH)); DeleteObject(fill);
+            MoveToEx(dc, 2, 7, ptr::null_mut()); LineTo(dc, 14, 7);
+        }
+        SYSTEM => { for y in [2, 10] { for x in [1, 9] { Rectangle(dc, x, y, x+6, y+5); } } }
+        _ => {
+            Ellipse(dc, 1, 1, 16, 16); Ellipse(dc, 5, 1, 12, 16);
+            MoveToEx(dc, 1, 8, ptr::null_mut()); LineTo(dc, 16, 8);
+        }
+    }
+    RestoreDC(dc, saved); DeleteObject(pen);
+}
+
 unsafe fn draw(hwnd: HWND, s: &State, d: &DRAWITEMSTRUCT) {
     let mut area = d.rcItem;
     let old_font = SelectObject(d.hDC, s.font);
@@ -1723,7 +1746,18 @@ unsafe fn draw(hwnd: HWND, s: &State, d: &DRAWITEMSTRUCT) {
     let old_color = GetTextColor(d.hDC);
     let id = d.CtlID as i32;
     let title = get_ctrl_text(hwnd, id);
-    if id == SOUND_PICK || id == SOUND_PREVIEW {
+    if (1697..=1698).contains(&id) {
+        FillRect(d.hDC, &area, GetSysColorBrush(COLOR_BTNFACE));
+        area.top += 6;
+        DrawEdge(d.hDC, &mut area, EDGE_ETCHED, BF_RECT);
+        if !title.is_empty() {
+            let mut text_area = RECT { left: area.left + 8, top: area.top - 6,
+                right: area.left + 60, bottom: area.top + 10 };
+            FillRect(d.hDC, &text_area, GetSysColorBrush(COLOR_BTNFACE));
+            SetTextColor(d.hDC, GetSysColor(COLOR_BTNTEXT));
+            DrawTextW(d.hDC, to_wide(&title).as_ptr(), -1, &mut text_area, DT_LEFT | DT_SINGLELINE);
+        }
+    } else if id == SOUND_PICK || id == SOUND_PREVIEW {
         draw_sound_button(
             d.hDC,
             area,
@@ -1787,7 +1821,9 @@ unsafe fn draw(hwnd: HWND, s: &State, d: &DRAWITEMSTRUCT) {
             SHORTCUT => crate::optional_icons::IM_PROPS,
             _ => crate::optional_icons::MENU_EXIT,
         };
-        if let Ok(image) = image::load_from_memory(bytes) {
+        if (FILE..=SHORTCUT).contains(&id) {
+            draw_target_icon(d.hDC, area.left + 4, area.top + 4, id);
+        } else if let Ok(image) = image::load_from_memory(bytes) {
             let image = image.to_rgba8();
             let surface = crate::skin_assets::RgbaSurface::from_pixels(
                 image.width(),
@@ -1893,6 +1929,14 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
         WM_INITDIALOG => {
             let dialog = s.dialog.borrow().clone();
             init(hwnd, s, &dialog);
+            // 必须在全部表单控件创建后降低背景层级，新建子控件也可能排在底层。
+            for id in [1697, 1698] {
+                let group = GetDlgItem(hwnd, id);
+                if group != 0 {
+                    SetWindowPos(group, HWND_BOTTOM, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
             tooltips(hwnd);
             crate::dialog_layout::install_live_resize(hwnd);
             #[cfg(test)]
@@ -1917,7 +1961,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             }
             1
         }
-        WM_CTLCOLORDLG | WM_CTLCOLORSTATIC => {
+        WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
             SetBkColor(wp as HDC, GetSysColor(COLOR_BTNFACE));
             SetTextColor(wp as HDC, GetSysColor(COLOR_BTNTEXT));
             GetSysColorBrush(COLOR_BTNFACE)
@@ -1949,14 +1993,6 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             if matches!(&*s.dialog.borrow(), Dialog::Manager { .. }) {
                 let mut area: RECT = mem::zeroed();
                 GetClientRect(hwnd, &mut area);
-                MoveWindow(
-                    GetDlgItem(hwnd, 1699),
-                    14,
-                    10,
-                    (area.right - 28).max(100),
-                    34,
-                    1,
-                );
                 MoveWindow(
                     GetDlgItem(hwnd, LIST),
                     14,
@@ -2029,6 +2065,21 @@ mod ui_tests {
             InitCommonControlsEx(&controls);
             let shot = shots.join("plan-manager-empty.png");
             queue(move |hwnd| {
+                for (width, height) in [(720, 620), (540, 530)] {
+                    SetWindowPos(hwnd, 0, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER);
+                    crate::dialog_tests::assert_paint_settles(hwnd, "计划任务管理缩放");
+                    for id in [ADD, DELETE, MODIFY, IDCANCEL] {
+                        let button = GetDlgItem(hwnd, id);
+                        assert_ne!(IsWindowVisible(button), 0);
+                        let mut rect: RECT = mem::zeroed();
+                        GetWindowRect(button, &mut rect);
+                        MapWindowPoints(0, hwnd, &mut rect as *mut _ as *mut POINT, 2);
+                        let hit = ChildWindowFromPointEx(hwnd, POINT {
+                            x: (rect.left + rect.right)/2, y: (rect.top + rect.bottom)/2,
+                        }, CWP_SKIPINVISIBLE);
+                        assert_eq!(hit, button, "工具栏按钮不能被同级窗口遮挡");
+                    }
+                }
                 capture(hwnd, &shot);
                 SendMessageW(hwnd, WM_COMMAND, ADD as usize, 0);
                 arm(hwnd);
@@ -2046,6 +2097,22 @@ mod ui_tests {
                     ),
                     GDT_VALID as isize
                 );
+                for group in [1697, 1698] {
+                    SendMessageW(GetDlgItem(hwnd, group), WM_LBUTTONDOWN, 1, 0);
+                    SendMessageW(GetDlgItem(hwnd, group), WM_LBUTTONUP, 0, 0);
+                    RedrawWindow(GetDlgItem(hwnd, group), ptr::null(), 0, RDW_INVALIDATE | RDW_UPDATENOW);
+                }
+                for id in [RADIO, RADIO + 2, TIME, MONTH, YEAR] {
+                    let control = GetDlgItem(hwnd, id);
+                    let mut rect: RECT = mem::zeroed();
+                    GetWindowRect(control, &mut rect);
+                    MapWindowPoints(0, hwnd, &mut rect as *mut _ as *mut POINT, 2);
+                    assert_eq!(ChildWindowFromPointEx(hwnd, POINT {
+                        x: (rect.left+rect.right)/2, y: (rect.top+rect.bottom)/2,
+                    }, CWP_SKIPINVISIBLE), control, "分组背景不能遮挡执行控件 {id}");
+                }
+                SendMessageW(GetDlgItem(hwnd, RADIO + 2), BM_CLICK, 0, 0);
+                crate::dialog_tests::assert_paint_settles(hwnd, "设置计划任务点击后");
                 set_ctrl_text(hwnd, NAME, "每日备份提醒");
                 set_ctrl_text(hwnd, LINK, "notepad.exe");
                 capture(hwnd, &shot);
