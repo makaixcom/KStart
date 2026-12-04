@@ -77,6 +77,11 @@ pub unsafe fn install(hwnd: HWND, custom: bool) {
     let mut children = (hwnd, Vec::new());
     EnumChildWindows(hwnd, Some(collect), &mut children as *mut _ as LPARAM);
     let skin = GetDlgItem(hwnd, crate::native_dialogs::ID_SKIN_LIST) != 0;
+    if skin {
+        // 分隔条连续移动多个原生子控件，仅此窗口合成后统一呈现，避免擦除阶段露出背景。
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, (ex_style | WS_EX_COMPOSITED) as i32);
+    }
     let grip = CreateWindowExW(
         0,
         crate::to_wide("SCROLLBAR").as_ptr(),

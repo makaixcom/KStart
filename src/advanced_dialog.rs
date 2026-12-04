@@ -86,10 +86,10 @@ const POSITIONS: [&[(i32, i32, i32, i32)]; 6] = [
         (320, 87, 172, 0),
         (153, 110, 336, 0),
         (153, 133, 336, 0),
-        (162, 159, 94, 0),
+        (153, 159, 103, 0),
         (258, 159, 94, 0),
         (354, 159, 130, 0),
-        (162, 181, 150, 0),
+        (153, 181, 159, 0),
         (319, 181, 173, 0),
         (153, 204, 336, 0),
         (153, 255, 336, 117),
@@ -222,7 +222,7 @@ pub unsafe fn populate(
         "LISTBOX",
         "",
         0,
-        WS_TABSTOP | (LBS_NOTIFY | LBS_HASSTRINGS) as u32,
+        WS_TABSTOP | (LBS_NOTIFY | LBS_HASSTRINGS | windows_sys::Win32::UI::WindowsAndMessaging::LBS_OWNERDRAWFIXED) as u32,
         15,
         38,
         117,
@@ -630,6 +630,30 @@ unsafe extern "system" fn icon_proc(hwnd:HWND,msg:u32,wp:usize,lp:isize,_:usize,
     if msg==WM_SETCURSOR {SetCursor(LoadCursorW(0,IDC_HAND));return 1;}
     if msg==WM_NCDESTROY {RemoveWindowSubclass(hwnd,Some(icon_proc),1);}
     DefSubclassProc(hwnd,msg,wp,lp)
+}
+
+/// 固定行高的导航列表由父窗口绘制，使每项文字在整行内垂直居中。
+pub unsafe fn draw_page(draw: &windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT) -> bool {
+    use windows_sys::Win32::{Graphics::Gdi::*, UI::Controls::*, UI::WindowsAndMessaging::*};
+    if draw.CtlID as i32 != ID_PAGE { return false; }
+    let selected = draw.itemState & ODS_SELECTED != 0;
+    FillRect(draw.hDC, &draw.rcItem, GetSysColorBrush(if selected { COLOR_HIGHLIGHT } else { COLOR_WINDOW }));
+    if let Some(label) = advanced::PAGES.get(draw.itemID as usize) {
+        let font = SendMessageW(draw.hwndItem, WM_GETFONT, 0, 0) as HFONT;
+        let old_font = SelectObject(draw.hDC, font);
+        let old_mode = SetBkMode(draw.hDC, TRANSPARENT as i32);
+        let old_color = SetTextColor(draw.hDC, GetSysColor(if selected { COLOR_HIGHLIGHTTEXT } else { COLOR_WINDOWTEXT }));
+        let mut area = draw.rcItem;
+        area.left += 4;
+        DrawTextW(draw.hDC, to_wide(label).as_ptr(), -1, &mut area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        SetTextColor(draw.hDC, old_color);
+        SetBkMode(draw.hDC, old_mode);
+        SelectObject(draw.hDC, old_font);
+    }
+    if draw.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT) == ODS_FOCUS {
+        DrawFocusRect(draw.hDC, &draw.rcItem);
+    }
+    true
 }
 
 pub unsafe fn draw_picker_icon(draw:&windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT)->bool {

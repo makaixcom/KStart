@@ -33,7 +33,7 @@ const CONVERT: i32 = 1717;
 const FILE: i32 = 1720;
 const FOLDER: i32 = 1721;
 const SYSTEM: i32 = 1722;
-const SHORTCUT: i32 = 1723;
+const WEB: i32 = 1723;
 const TIME: i32 = 1730;
 const ENABLED: i32 = 1731;
 const MONTH: i32 = 1732;
@@ -258,7 +258,7 @@ unsafe fn ctrl(
 ) -> HWND {
     let control = create_ctrl(hwnd, s.font, class, text, ex, style, x, y, w, h, id);
     // 背景只绘制未被同级表单占用的区域，点击也不能抢走输入焦点。
-    if (1697..=1698).contains(&id) {
+    if (1696..=1698).contains(&id) {
         SetWindowLongW(control, GWL_STYLE,
             (GetWindowLongW(control, GWL_STYLE) as u32 | WS_CLIPSIBLINGS) as i32);
         SetWindowPos(control, HWND_BOTTOM, 0, 0, 0, 0,
@@ -544,7 +544,7 @@ unsafe fn init(hwnd: HWND, s: &State, dialog: &Dialog) {
             tool(hwnd, s, "", FILE, 376, 8, 23);
             tool(hwnd, s, "", FOLDER, 400, 8, 23);
             tool(hwnd, s, "", SYSTEM, 424, 8, 23);
-            tool(hwnd, s, "", SHORTCUT, 448, 8, 23);
+            tool(hwnd, s, "", WEB, 448, 8, 23);
             let command = task
                 .steps
                 .first()
@@ -776,14 +776,14 @@ unsafe fn init(hwnd: HWND, s: &State, dialog: &Dialog) {
             ctrl(
                 hwnd,
                 s,
-                "BUTTON",
+                "STATIC",
                 "添加到列表",
-                -1,
+                1696,
                 18,
                 16,
                 368,
                 116,
-                BS_OWNERDRAW as u32,
+                0x0d, // SS_OWNERDRAW：背景不能获取焦点或覆盖输入框。
                 0,
             );
             label(hwnd, s, "链接：", 40, 42, 40);
@@ -801,7 +801,7 @@ unsafe fn init(hwnd: HWND, s: &State, dialog: &Dialog) {
                 WS_EX_CLIENTEDGE,
             );
             tool(hwnd, s, "", CONVERT, 255, 38, 23);
-            for (index, id) in [FILE, FOLDER, SYSTEM, SHORTCUT].iter().enumerate() {
+            for (index, id) in [FILE, FOLDER, SYSTEM, WEB].iter().enumerate() {
                 tool(hwnd, s, "", *id, 280 + index as i32 * 25, 38, 23);
             }
             label(hwnd, s, "参数：", 40, 70, 40);
@@ -1167,42 +1167,15 @@ unsafe fn choose_command(hwnd: HWND, s: &State, id: i32) {
                 },
             )
         }),
-        SHORTCUT => {
-            let choices = APP_STATE
-                .with(|cell| {
-                    let guard = cell.try_borrow().ok()?;
-                    Some(
-                        guard
-                            .as_ref()?
-                            .categories
-                            .iter()
-                            .flat_map(|cat| &cat.groups)
-                            .flat_map(|group| &group.items)
-                            .map(|item| {
-                                (
-                                    item.name.clone(),
-                                    Command {
-                                        link: item.target_path.clone(),
-                                        args: item.args.clone(),
-                                        work_dir: item.work_dir.clone(),
-                                    },
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .unwrap_or_default();
-            if choices.is_empty() {
-                crate::advanced_runtime::message(hwnd, "当前没有可选择的快捷方式。");
-                return;
-            }
-            let labels = choices
-                .iter()
-                .map(|(name, _)| (name.as_str(), false))
-                .collect::<Vec<_>>();
-            crate::popup::choose(hwnd, GetDlgItem(hwnd, id), &labels, 240)
-                .and_then(|index| choices.get(index).cloned())
-        }
+        WEB => crate::web_link_dialog::show(hwnd, s.base.clone()).map(|draft| {
+            (
+                draft.name,
+                Command {
+                    link: draft.url,
+                    ..Command::default()
+                },
+            )
+        }),
         _ => None,
     };
     if let Some((name, command)) = chosen {
@@ -1267,7 +1240,7 @@ unsafe fn activate(hwnd: HWND, s: &State, id: i32, notification: u32) {
         EndDialog(hwnd, IDCANCEL as isize);
         return;
     }
-    if [FILE, FOLDER, SYSTEM, SHORTCUT].contains(&id) {
+    if [FILE, FOLDER, SYSTEM, WEB].contains(&id) {
         choose_command(hwnd, s, id);
         return;
     }
@@ -1746,13 +1719,13 @@ unsafe fn draw(hwnd: HWND, s: &State, d: &DRAWITEMSTRUCT) {
     let old_color = GetTextColor(d.hDC);
     let id = d.CtlID as i32;
     let title = get_ctrl_text(hwnd, id);
-    if (1697..=1698).contains(&id) {
+    if (1696..=1698).contains(&id) {
         FillRect(d.hDC, &area, GetSysColorBrush(COLOR_BTNFACE));
         area.top += 6;
         DrawEdge(d.hDC, &mut area, EDGE_ETCHED, BF_RECT);
         if !title.is_empty() {
             let mut text_area = RECT { left: area.left + 8, top: area.top - 6,
-                right: area.left + 60, bottom: area.top + 10 };
+                right: area.left + if id == 1696 { 76 } else { 60 }, bottom: area.top + 10 };
             FillRect(d.hDC, &text_area, GetSysColorBrush(COLOR_BTNFACE));
             SetTextColor(d.hDC, GetSysColor(COLOR_BTNTEXT));
             DrawTextW(d.hDC, to_wide(&title).as_ptr(), -1, &mut text_area, DT_LEFT | DT_SINGLELINE);
@@ -1818,10 +1791,10 @@ unsafe fn draw(hwnd: HWND, s: &State, d: &DRAWITEMSTRUCT) {
             REMIND => crate::optional_icons::IM_SCHEDULE,
             FOLDER => crate::optional_icons::CTX_ADD_DIR,
             SYSTEM => crate::optional_icons::CTX_ADD_SYS,
-            SHORTCUT => crate::optional_icons::IM_PROPS,
+            WEB => crate::optional_icons::IM_PROPS,
             _ => crate::optional_icons::MENU_EXIT,
         };
-        if (FILE..=SHORTCUT).contains(&id) {
+        if (FILE..=WEB).contains(&id) {
             draw_target_icon(d.hDC, area.left + 4, area.top + 4, id);
         } else if let Ok(image) = image::load_from_memory(bytes) {
             let image = image.to_rgba8();
@@ -1868,7 +1841,7 @@ unsafe fn tooltips(hwnd: HWND) {
         (FILE, "添加文件"),
         (FOLDER, "添加文件夹"),
         (SYSTEM, "添加系统功能"),
-        (SHORTCUT, "选择已有快捷方式"),
+        (WEB, "添加超链接"),
         (BATCH, "编辑批处理及延时步骤"),
         (REMIND, "设置执行时显示的提醒内容"),
         (AUTO_CLOSE, "提醒显示 60 秒后自动关闭"),
@@ -1930,7 +1903,7 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             let dialog = s.dialog.borrow().clone();
             init(hwnd, s, &dialog);
             // 必须在全部表单控件创建后降低背景层级，新建子控件也可能排在底层。
-            for id in [1697, 1698] {
+            for id in [1696, 1697, 1698] {
                 let group = GetDlgItem(hwnd, id);
                 if group != 0 {
                     SetWindowPos(group, HWND_BOTTOM, 0, 0, 0, 0,
@@ -2063,6 +2036,44 @@ mod ui_tests {
                 dwICC: ICC_LISTVIEW_CLASSES | ICC_DATE_CLASSES,
             };
             InitCommonControlsEx(&controls);
+            // 两个入口都必须打开超链接表单，取消后保持原命令。
+            for batch in [false, true] {
+                queue(|hwnd| {
+                    set_ctrl_text(hwnd, LINK, "notepad.exe");
+                    SendMessageW(GetDlgItem(hwnd, WEB), BM_CLICK, 0, 0);
+                    assert_eq!(get_ctrl_text(hwnd, LINK), "notepad.exe");
+                    if GetDlgItem(hwnd, 1696) != 0 {
+                        for id in [LINK, ARGS, START, ADD_STEP, WEB] {
+                            let control = GetDlgItem(hwnd, id);
+                            let mut rect: RECT = mem::zeroed();
+                            GetWindowRect(control, &mut rect);
+                            MapWindowPoints(0, hwnd, &mut rect as *mut _ as *mut POINT, 2);
+                            let point = POINT { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
+                            assert_eq!(ChildWindowFromPointEx(hwnd, point, CWP_SKIPINVISIBLE), control);
+                            if [LINK, ARGS, START].contains(&id) {
+                                SendMessageW(control, WM_LBUTTONDOWN, 1, 0);
+                                SendMessageW(control, WM_LBUTTONUP, 0, 0);
+                            }
+                        }
+                        crate::dialog_tests::assert_paint_settles(hwnd, "批处理点击后");
+                    }
+                    SendMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+                });
+                let shot = shots.join(if batch { "batch-hyperlink.png" } else { "editor-hyperlink.png" });
+                queue(move |hwnd| {
+                    assert_eq!(get_ctrl_text(hwnd, 1600), "");
+                    assert_ne!(GetDlgItem(hwnd, 1603), 0, "应有选择图标按钮");
+                    crate::dialog_tests::assert_paint_settles(hwnd, "计划任务添加超链接");
+                    capture(hwnd, &shot);
+                    SendMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+                });
+                let dialog = if batch {
+                    Dialog::Batch { steps: Vec::new(), editing: None }
+                } else {
+                    Dialog::Editor { task: Task::new(crate::local_clock::now(), "web-test"), batch: false }
+                };
+                show(0, 0, base.clone(), "入口回归", if batch { (404, 458) } else { (476, 416) }, dialog);
+            }
             let shot = shots.join("plan-manager-empty.png");
             queue(move |hwnd| {
                 for (width, height) in [(720, 620), (540, 530)] {

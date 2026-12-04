@@ -330,6 +330,11 @@ impl AppState {
     /// 初始化应用程序状态
     fn new(base_dir: PathBuf, initial_menu: ActivePopupMenu) -> Result<Self, String> {
         let mut user_cfg = UserConfig::load(&base_dir);
+        // 首次启动立即落盘完整默认配置；已有配置保持原样，运行期选项随后应用。
+        if !base_dir.join("user/config.ini").exists() {
+            user_cfg.try_save(&base_dir)
+                .map_err(|error| format!("初始化 user/config.ini 失败：{error}"))?;
+        }
         if user_cfg.advanced.enabled(Setting::StartWithoutList) { user_cfg.enable_list = false; }
         let hotkey_cfg = HotkeyConfig::load(&base_dir);
         let data_store = AppDataStore::load(&base_dir);
@@ -3718,6 +3723,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                 let cid = d.CtlID as i32;
                 if edit_target_controls::draw(d) { return 1; }
                 if about_dialog::draw_banner(d) { return 1; }
+                if advanced_dialog::draw_page(d) { return 1; }
                 if advanced_dialog::draw_picker_icon(d) {return 1;}
                 let skin_drawn = APP_STATE.with(|cell| {
                     let Ok(guard) = cell.try_borrow() else { return false; };

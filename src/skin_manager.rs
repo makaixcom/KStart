@@ -241,16 +241,10 @@ pub fn details(entry: &SkinEntry) -> String {
 }
 
 pub unsafe fn arrange(hwnd: HWND, w: i32, h: i32, split: i32) {
-    let move_to = |id, x, y, width, height| {
-        SetWindowPos(
-            GetDlgItem(hwnd, id),
-            0,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+    // 先批量提交全部控件位置，避免每移动一个控件就显示一次不完整布局。
+    let mut positions = Vec::with_capacity(12);
+    let mut move_to = |id, x, y, width, height| {
+        positions.push((GetDlgItem(hwnd, id), x, y, width, height));
     };
     move_to(TAB, 12, 8, split - 24, 28);
     move_to(native_dialogs::ID_SKIN_LIST, 12, 38, split - 34, h - 92);
@@ -269,8 +263,22 @@ pub unsafe fn arrange(hwnd: HWND, w: i32, h: i32, split: i32) {
     move_to(native_dialogs::ID_SKIN_APPLY, w - 184, h - 74, 78, 26);
     move_to(DELETE, w - 96, h - 74, 78, 26);
     move_to(IDCANCEL, w - 96, h - 38, 78, 26);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW;
+    let mut batch = BeginDeferWindowPos(positions.len() as i32);
+    for &(control, x, y, width, height) in &positions {
+        if batch == 0 { break; }
+        batch = DeferWindowPos(batch, control, 0, x, y, width, height, flags);
+    }
+    if batch == 0 || EndDeferWindowPos(batch) == 0 {
+        // 批量布局分配失败时完整重做，不能遗漏此前尚未提交的位置。
+        for &(control, x, y, width, height) in &positions {
+            SetWindowPos(control, 0, x, y, width, height, flags);
+        }
+    }
     sync_scrollbar(hwnd, SCROLL);
     sync_scrollbar(hwnd, DETAIL_SCROLL);
+    // 分隔条拖动后必须擦除旧控件区域，在本窗口合成缓冲中统一重绘，避免残影和擦除闪烁。
+    RedrawWindow(hwnd, ptr::null(), 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
 pub unsafe fn paint_splitter(hwnd: HWND, dc: HDC) {

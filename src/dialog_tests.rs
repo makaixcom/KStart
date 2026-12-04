@@ -110,11 +110,30 @@ fn native_controls_and_editing_when_requested() {
             let hwnd = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
             assert_ne!(hwnd, 0);
             assert_paint_settles(hwnd, name);
+            if name == "skins" {
+                let mouse = |x: i32| (x as u16 as usize | (100usize << 16)) as LPARAM;
+                for x in [240, 160, 280, 180, 240, 160] {
+                    SendMessageW(hwnd, WM_LBUTTONDOWN, 1, mouse(dialog_layout::skin_split(hwnd)));
+                    SendMessageW(hwnd, WM_MOUSEMOVE, 1, mouse(x));
+                    SendMessageW(hwnd, WM_LBUTTONUP, 0, mouse(x));
+                    assert_paint_settles(hwnd, "皮肤管理器分隔条拖动");
+                    assert_eq!(dialog_layout::skin_split(hwnd), x);
+                }
+                let mut client: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut client);
+                // 合成窗口不保证客户区 DC 可读，消息循环收敛后检查导出的客户区画面。
+                let shot = shots.join("skins-after-drag.png");
+                capture(hwnd, &shot);
+                let image = image::open(&shot).unwrap().to_rgb8();
+                let pixel = image.get_pixel(237, (client.bottom - 60) as u32).0;
+                let color = advanced_style::PAGE.to_le_bytes();
+                assert_eq!(pixel, [color[0], color[1], color[2]], "旧分隔条位置必须恢复背景色");
+            }
             assert_ne!(GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION, 0);
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             assert_eq!(ex_style & WS_EX_TOOLWINDOW, 0, "{name}: 使用添加栏目的标准标题栏");
-            assert_eq!(ex_style & WS_EX_COMPOSITED != 0, name == "about",
-                "{name}: 仅插画窗口启用整窗合成，不能强加给所有原生控件");
+            assert_eq!(ex_style & WS_EX_COMPOSITED != 0, name == "about" || name == "skins",
+                "{name}: 仅插画窗口和带拖动分隔条的皮肤管理器启用整窗合成");
             if input != 0 {
                 let edit = GetDlgItem(hwnd, input);
                 let mut class = [0u16; 32];
