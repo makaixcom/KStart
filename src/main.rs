@@ -4137,6 +4137,11 @@ unsafe extern "system" fn native_modal_wnd_proc(
                 InvalidateRect(main_hwnd, ptr::null(), 0);
             }
 
+            // 类别选择和列表操作后同步刷新独立的图标按钮。
+            if (native_dialogs::ID_CAT_BTN_NEW..=native_dialogs::ID_CAT_MANAGE_ICONS).contains(&ctrl_id) {
+                InvalidateRect(GetDlgItem(hwnd, native_dialogs::ID_CAT_BTN_ICON), ptr::null(), 1);
+            }
+
             // 借用释放后再弹出原生文件/目录/图标选择框
             match deferred {
                 DeferredDialogRequest::CategoryPickIcon(index) => category_dialog::pick(hwnd, index),

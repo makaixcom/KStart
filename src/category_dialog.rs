@@ -25,7 +25,7 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT, app: &AppState, selected: usize)
     let save = create_ctrl(hwnd, font, "BUTTON", "保存名称", 0, WS_TABSTOP, 300, 354, 96, 22, ID_CAT_RENAME_OK);
     ShowWindow(edit, SW_HIDE); ShowWindow(save, SW_HIDE);
     create_ctrl(hwnd, font, "STATIC", "修改图标：", 0, 0, 18, 405, 64, 18, -1);
-    create_ctrl(hwnd, font, "BUTTON", "", 0, WS_TABSTOP | BS_OWNERDRAW as u32, 80, 401, 26, 24, ID_CAT_BTN_ICON);
+    create_ctrl(hwnd, font, "BUTTON", "", 0, WS_TABSTOP | BS_OWNERDRAW as u32, 80, 402, 22, 22, ID_CAT_BTN_ICON);
     create_ctrl(hwnd, font, "BUTTON", "增加图标", 0, WS_TABSTOP, 110, 402, 64, 22, ID_CAT_ADD_ICON);
     create_ctrl(hwnd, font, "BUTTON", "管理图标", 0, WS_TABSTOP, 178, 402, 64, 22, ID_CAT_MANAGE_ICONS);
     create_ctrl(hwnd, font, "BUTTON", "关闭", 0, WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 328, 402, 72, 22, IDCANCEL);
@@ -56,11 +56,12 @@ pub unsafe fn draw(d: &DRAWITEMSTRUCT, app: &AppState, font: HFONT) -> bool {
             if bold != 0 { SelectObject(d.hDC, font); DeleteObject(bold); }
         }
     } else if id == ID_CAT_BTN_ICON {
-        fill(d.hDC, &area, crate::advanced_style::PAGE);
+        let background = GetSysColor(COLOR_BTNFACE);
+        fill(d.hDC, &area, background);
         if let ActiveModal::CategoryManager { selected_idx, .. } = &app.modal {
             if let Some(cat) = app.categories.get(*selected_idx) {
-                let rgb = crate::advanced_style::PAGE.to_le_bytes();
-                blit_surface_on_bg(d.hDC, app.builtin_icons.category_icon(&cat.icon_name), 5, 4, 16, 16, [rgb[0], rgb[1], rgb[2]]);
+                let rgb = background.to_le_bytes();
+                blit_surface_on_bg(d.hDC, app.builtin_icons.category_icon(&cat.icon_name), (area.right - 16) / 2, (area.bottom - 16) / 2, 16, 16, [rgb[0], rgb[1], rgb[2]]);
             }
         }
     } else {
@@ -95,7 +96,9 @@ pub unsafe fn draw(d: &DRAWITEMSTRUCT, app: &AppState, font: HFONT) -> bool {
     true
 }
 
-struct Grid { icons: Vec<(String, RgbaSurface)>, first: Cell<usize>, hover: Cell<Option<usize>>, result: Cell<Option<usize>>, rows: usize }
+struct IconTab { x: i32, width: i32, height: i32, icon: RgbaSurface }
+
+struct Grid { tab: Option<IconTab>, icons: Vec<(String, RgbaSurface)>, first: Cell<usize>, hover: Cell<Option<usize>>, result: Cell<Option<usize>>, rows: usize }
 
 fn icon_order(a: &str, b: &str) -> std::cmp::Ordering {
     let a = std::path::Path::new(a).file_stem().unwrap_or_default().to_string_lossy();
@@ -127,42 +130,55 @@ unsafe fn apply_selection(owner: HWND, index: usize, key: String, icon: Option<R
 }
 
 pub unsafe fn pick(owner: HWND, index: usize) {
-    let directory = crate::APP_STATE.with(|cell| {
+    let context = crate::APP_STATE.with(|cell| {
         let guard = cell.try_borrow().ok()?;
         let app = guard.as_ref()?;
-        Some(app.base_dir.join("icons/small"))
+        Some((app.base_dir.join("icons/small"), app.categories.get(index)?.icon_name.clone()))
     });
-    let Some(directory) = directory else { return; };
+    let Some((directory, current)) = context else { return; };
     let mut icons = std::fs::read_dir(directory).into_iter().flatten().flatten().filter_map(|entry| {
         let icon = RgbaSurface::load_file(&entry.path())?.resize_to(16, 16);
         Some((format!("icons/small/{}", entry.file_name().to_string_lossy()), icon))
     }).collect::<Vec<_>>();
     icons.sort_by(|a, b| icon_order(&a.0, &b.0));
-    if let Some(key) = choose_icon(owner, icons.clone()) {
+    let choice = choose_icon(owner, icons.clone(), &current);
+    if let Some(key) = choice {
         let image = icons.into_iter().find(|(name, _)| *name == key).map(|(_, image)| image);
         apply_selection(owner, index, key, image);
     }
 }
 
 pub unsafe fn add(owner: HWND, index: usize) {
-    let Some(source) = crate::pick_file_dialog(owner, "增加类别图标", &[("图标与图片", "*.ico;*.png;*.bmp;*.gif")]) else { return; };
+    let Some(source) = crate::pick_file_dialog(owner, "增加类别图标", &[("图标文件", "*.ico")]) else { return; };
+    if !source.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("ico")) { return; }
     let Some(image) = RgbaSurface::load_file(&source) else { return; };
 
     apply_selection(owner, index, source.to_string_lossy().into_owned(), Some(image.resize_to(16, 16)));
 }
 
 pub unsafe fn manage(owner: HWND) {
-    let directory = crate::APP_STATE.with(|cell| cell.try_borrow().ok()
-        .and_then(|guard| guard.as_ref().map(|app| app.base_dir.join("icons/small"))));
-    if let Some(directory) = directory {
-        crate::launch_target_url_or_path("explorer.exe", &format!("\"{}\"", directory.display()), "", owner);
+    let directory = std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().map(|parent| parent.join("icons").join("small")))
+        .filter(|directory| directory.is_dir())
+        .or_else(|| crate::APP_STATE.with(|cell| cell.try_borrow().ok()
+            .and_then(|guard| guard.as_ref().map(|app| app.base_dir.join("icons").join("small")))));
+    if let Some(directory) = directory.filter(|directory| directory.is_dir()) {
+        // 直接让 Shell 打开目录，避免 Explorer 将混合分隔符参数解析为启动选项。
+        crate::launch_target_url_or_path(&directory.to_string_lossy(), "", "", owner);
     }
 }
 
-pub unsafe fn choose_icon(owner: HWND, icons: Vec<(String, RgbaSurface)>) -> Option<String> {
+pub unsafe fn choose_icon(owner: HWND, icons: Vec<(String, RgbaSurface)>, current: &str) -> Option<String> {
     if icons.is_empty() { return None; }
     let rows = icons.len().div_ceil(4).min(11);
-    let grid = Grid { icons, first: Cell::new(0), hover: Cell::new(None), result: Cell::new(None), rows };
+    // 兼容旧版类别图标别名，并让当前图标出现在可见范围内。
+    let current = match current {
+        "cat_laptop" => "icons/small/Laptop.ico",
+        "cat_cube" => "icons/small/工程.ico",
+        name => name,
+    };
+    let selected = icons.iter().position(|(name, _)| name.replace('\\', "/").eq_ignore_ascii_case(&current.replace('\\', "/")));
+    let first = selected.map(|index| index / 4).unwrap_or(0).min(icons.len().div_ceil(4).saturating_sub(rows));
     let width = 282;
     let height = (rows as i32 * 25 + 12).max(296);
     let mut anchor: RECT = mem::zeroed(); GetWindowRect(GetDlgItem(owner, ID_CAT_BTN_ICON), &mut anchor);
@@ -170,12 +186,27 @@ pub unsafe fn choose_icon(owner: HWND, icons: Vec<(String, RgbaSurface)>) -> Opt
     GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mut monitor);
     let x = anchor.left.clamp(monitor.rcWork.left, (monitor.rcWork.right - width).max(monitor.rcWork.left));
     let y = (anchor.top - height).clamp(monitor.rcWork.top, (monitor.rcWork.bottom - height).max(monitor.rcWork.top));
+    let icon = crate::APP_STATE.with(|cell| cell.try_borrow().ok()
+        .and_then(|guard| guard.as_ref().map(|app| app.builtin_icons.category_icon(current).clone())));
+    let tab = icon.filter(|_| y + height == anchor.top).map(|icon| IconTab {
+        x: anchor.left - x, width: anchor.right - anchor.left, height: anchor.bottom - anchor.top, icon,
+    });
+    let total_height = height + tab.as_ref().map_or(0, |tab| tab.height);
+    let grid = Grid { tab, icons, first: Cell::new(first), hover: Cell::new(None), result: Cell::new(None), rows };
     let class = to_wide("KStartCategoryIconGrid");
     let instance = GetModuleHandleW(ptr::null());
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(grid_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..mem::zeroed() });
     let popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, class.as_ptr(), ptr::null(),
-        WS_POPUP | WS_BORDER, x, y, width, height, owner, 0, instance, &grid as *const Grid as _);
+        WS_POPUP, x, y, width, total_height, owner, 0, instance, &grid as *const Grid as _);
     if popup == 0 { return None; }
+    // 弹出面板与底部当前图标属于同一异形窗口，连接处不画横线。
+    if let Some(tab) = &grid.tab {
+        let region = CreateRectRgn(0, 0, width, height);
+        let square = CreateRectRgn(tab.x, height, tab.x + tab.width, total_height);
+        CombineRgn(region, region, square, RGN_OR);
+        DeleteObject(square);
+        crate::apply_hrgn_safely(popup, region);
+    }
     ShowWindow(popup, SW_SHOWNOACTIVATE); SetCapture(popup);
     let mut message: MSG = mem::zeroed();
     while IsWindow(popup) != 0 && GetCapture() == popup {
@@ -196,12 +227,13 @@ unsafe extern "system" fn grid_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     let Some(grid) = (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Grid).as_ref() else { return DefWindowProcW(hwnd, msg, wp, lp); };
     let x = lp as i16 as i32;
     let y = (lp >> 16) as i16 as i32;
+    let panel_height = (grid.rows as i32 * 25 + 12).max(296);
     match msg {
         WM_ERASEBKGND => 1,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_MOUSEMOVE => {
             let index = grid.first.get() * 4 + ((y - 5).max(0) / 25) as usize * 4 + ((x - 5).max(0) / 68) as usize;
-            let next = (x >= 5 && x < 277 && y >= 5 && index < grid.icons.len()).then_some(index);
+            let next = (x >= 5 && x < 277 && y >= 5 && y < 5 + grid.rows as i32 * 25 && index < grid.icons.len()).then_some(index);
             if grid.hover.replace(next) != next { InvalidateRect(hwnd, ptr::null(), 0); }
             0
         }
@@ -210,7 +242,9 @@ unsafe extern "system" fn grid_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         WM_LBUTTONUP => {
-            if let Some(index) = grid.hover.get() { grid.result.set(Some(index)); }
+            if y < panel_height {
+                if let Some(index) = grid.hover.get() { grid.result.set(Some(index)); }
+            }
             DestroyWindow(hwnd); 0
         }
         WM_MOUSEWHEEL => {
@@ -223,7 +257,12 @@ unsafe extern "system" fn grid_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let dc = if msg == WM_PRINTCLIENT { wp as HDC } else { BeginPaint(hwnd, &mut ps) };
             let mut rect: RECT = mem::zeroed(); GetClientRect(hwnd, &mut rect);
             let mut canvas = crate::skin_assets::Canvas::new(rect.right, rect.bottom);
-            canvas.fill_rect(0, 0, rect.right, rect.bottom, crate::skin_parser::RgbColor::new(255, 255, 255));
+            canvas.fill_rect(0, 0, rect.right, rect.bottom, crate::skin_parser::RgbColor::new(240, 240, 240));
+            let white = crate::skin_parser::RgbColor::new(255, 255, 255);
+            canvas.fill_rect(0, 0, rect.right, panel_height, white);
+            if let Some(tab) = &grid.tab {
+                canvas.fill_rect(tab.x, panel_height, tab.width, tab.height, white);
+            }
             let mut texts = Vec::new();
             for (local, (name, icon)) in grid.icons.iter().skip(grid.first.get() * 4).take(grid.rows * 4).enumerate() {
                 let index = grid.first.get() * 4 + local;
@@ -236,6 +275,20 @@ unsafe extern "system" fn grid_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 texts.push(crate::renderer::TextDrawCmd { text: name.into_owned(), x: x + 21, y,
                     w: 47, h: 24, color: crate::skin_parser::RgbColor::new(0, 0, 0), bold: false,
                     align: crate::renderer::TextAlign::Left, mnemonic: false, multiline: false, font_slot: None, text_background: None });
+            }
+            let edge = crate::skin_parser::RgbColor::new(0, 0, 0);
+            canvas.fill_rect(0, 0, rect.right, 1, edge);
+            canvas.fill_rect(0, 0, 1, panel_height, edge);
+            canvas.fill_rect(rect.right - 1, 0, 1, panel_height, edge);
+            if let Some(tab) = &grid.tab {
+                canvas.fill_rect(0, panel_height - 1, tab.x, 1, edge);
+                canvas.fill_rect(tab.x + tab.width, panel_height - 1, rect.right - tab.x - tab.width, 1, edge);
+                canvas.fill_rect(tab.x, panel_height - 1, 1, tab.height + 1, edge);
+                canvas.fill_rect(tab.x + tab.width - 1, panel_height - 1, 1, tab.height + 1, edge);
+                canvas.fill_rect(tab.x, panel_height + tab.height - 1, tab.width, 1, edge);
+                canvas.blit(&tab.icon, tab.x + (tab.width - 16) / 2, panel_height + (tab.height - 16) / 2);
+            } else {
+                canvas.fill_rect(0, panel_height - 1, rect.right, 1, edge);
             }
             crate::blit_canvas_with_gdi_texts(&canvas, &texts, None, dc, false, None);
             if msg == WM_PAINT { EndPaint(hwnd, &ps); }
@@ -290,17 +343,28 @@ mod tests {
             let owner = CreateWindowExW(0, class.as_ptr(), ptr::null(), WS_POPUP,
                 0, 0, 410, 438, 0, 0, instance, ptr::null());
             assert_ne!(owner, 0);
+            ShowWindow(owner, SW_SHOWNOACTIVATE);
+            let button = GetDlgItem(owner, ID_CAT_BTN_ICON);
+            ValidateRect(button, ptr::null());
+            SendMessageW(GetDlgItem(owner, ID_CAT_LIST), LB_SETCURSEL, 0, 0);
+            SendMessageW(owner, WM_COMMAND, ID_CAT_LIST as usize | ((LBN_SELCHANGE as usize) << 16), 0);
+            assert_ne!(GetUpdateRect(button, ptr::null_mut(), 0), 0, "切换类别必须刷新图标按钮");
+            crate::APP_STATE.with(|cell| {
+                let guard = cell.try_borrow().unwrap();
+                assert!(matches!(guard.as_ref().unwrap().modal, ActiveModal::CategoryManager { selected_idx: 0, .. }));
+            });
             capture(owner, 410, 438, &directory.join("categories.png"));
-            let grid = Grid { rows: icons.len().div_ceil(4).min(11), icons,
+            let tab_icon = icons.iter().find(|(name, _)| name.ends_with("Laptop.ico")).unwrap().1.clone();
+            let grid = Grid { tab: Some(IconTab { x: 0, width: 22, height: 22, icon: tab_icon }), rows: icons.len().div_ceil(4).min(11), icons,
                 first: Cell::new(0), hover: Cell::new(None), result: Cell::new(None) };
             let grid_class = to_wide("KStartCategoryIconGridPreview");
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(grid_proc), hInstance: instance,
                 lpszClassName: grid_class.as_ptr(), ..mem::zeroed() });
             let height = (grid.rows as i32 * 25 + 12).max(296);
             let popup = CreateWindowExW(0, grid_class.as_ptr(), ptr::null(), WS_POPUP,
-                0, 0, 282, height, owner, 0, instance, &grid as *const Grid as _);
+                0, 0, 282, height + 22, owner, 0, instance, &grid as *const Grid as _);
             assert_ne!(popup, 0);
-            capture(popup, 282, height, &directory.join("category-icons.png"));
+            capture(popup, 282, height + 22, &directory.join("category-icons.png"));
             ValidateRect(popup, ptr::null());
             SendMessageW(popup, WM_MOUSEMOVE, 0, 10 | (10 << 16));
             ValidateRect(popup, ptr::null());
