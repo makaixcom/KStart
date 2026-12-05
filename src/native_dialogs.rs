@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
     CreateWindowExW, GetDlgItem, GetWindowTextLengthW, GetWindowTextW, SendMessageW,
     SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
-    BS_OWNERDRAW, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
+    BS_AUTORADIOBUTTON, BS_OWNERDRAW, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
     ES_WANTRETURN, IDCANCEL, IDOK, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LB_ADDSTRING, LB_GETCURSEL,
     LB_RESETCONTENT, LB_SETCURSEL, SW_HIDE, SW_SHOW, WM_SETFONT, WS_BORDER, WS_CHILD,
     WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
@@ -85,13 +85,14 @@ pub const ID_EDIT_COLOR_BASE: i32 = 1450; // 统一文字颜色选择器
 pub fn native_modal_client_info(modal: &ActiveModal) -> (i32, i32, &'static str) {
     match modal {
         ActiveModal::Advanced(_) => (crate::advanced_dialog::WIDTH, crate::advanced_dialog::HEIGHT, "高级设置"),
+        ActiveModal::RecentSettings => (375, 180, "设置最近使用按钮"),
         ActiveModal::About => (522, 405, "关于快速启动"),
         ActiveModal::SkinManager => (760, 680, "皮肤管理器"),
         ActiveModal::CategoryManager { .. } => (410, 438, "类别管理"),
         ActiveModal::ColumnSort { .. } => (350, 320, "栏目排序"),
         ActiveModal::Search(_) => (crate::search_dialog::WIDTH, crate::search_dialog::HEIGHT, "搜索"),
         ActiveModal::EditShortcut(ed) => {
-            if ed.is_new {
+            if ed.is_new && !ed.recent_button {
                 (380, 432, "新建快捷方式")
             } else {
                 (380, 432, "修改快捷方式")
@@ -298,6 +299,15 @@ pub unsafe fn populate_native_dialog(hwnd: HWND, hfont: HFONT, app: &AppState) {
             SetFocus(lb);
         }
 
+        ActiveModal::RecentSettings => {
+            create_ctrl(hwnd,hfont,"BUTTON","自定义的快捷方式",0,BS_AUTORADIOBUTTON as u32,25,20,240,24,1900);
+            SendMessageW(GetDlgItem(hwnd,1900),BM_SETCHECK,1,0);
+            create_ctrl(hwnd,hfont,"BUTTON","修改(&S)",0,WS_TABSTOP,45,52,80,26,1901);
+            let check = create_ctrl(hwnd,hfont,"BUTTON","锁定最近使用（保留当前快捷方式）",0,WS_TABSTOP | BS_AUTOCHECKBOX as u32,25,92,320,24,1902);
+            SendMessageW(check,BM_SETCHECK,app.user_cfg.recent_locked as usize,0);
+            create_ctrl(hwnd,hfont,"BUTTON","确定",0,WS_TABSTOP | BS_DEFPUSHBUTTON as u32,195,140,76,26,IDOK);
+            create_ctrl(hwnd,hfont,"BUTTON","取消",0,WS_TABSTOP,279,140,76,26,IDCANCEL);
+        }
         ActiveModal::EditShortcut(ed) => {
             let w_tab_cls = String::from_utf16_lossy(
                 std::slice::from_raw_parts(WC_TABCONTROLW, 15),
@@ -811,6 +821,21 @@ pub unsafe fn commit_edit_shortcut_from_controls(
     if app.user_cfg.advanced.enabled(crate::advanced::Key::WebIcons)
         && crate::advanced_web_icon::is_web_url(&target_path) && ed_state.pending_icon_16.is_none() {
         crate::advanced_web_icon::fetch_for_shortcut(target_path.clone());
+    }
+
+    if ed_state.recent_button {
+        app.user_cfg.recent_item = Some(ShortcutItem {
+            column_added_at: 0, id: "recent_button".into(), category_id: String::new(), column_id: String::new(),
+            name: title, target_path, target_kind, icon_key,
+            custom_icon_16: ed_state.pending_icon_16.clone(), text_color: ed_state.text_color,
+            use_default_color: ed_state.use_default_color, args, work_dir, remark, minimize_on_run: min_chk,
+        });
+        app.hotkey_cfg.set_hotkey_for_shortcut("recent_button", &hotkey);
+        app.hotkey_cfg.save(&app.base_dir);
+        crate::hotkeys::changed(app.main_hwnd);
+        app.user_cfg.save(&app.base_dir);
+        InvalidateRect(app.main_hwnd, ptr::null(), 0);
+        return;
     }
 
     let mut updated_item_id = ed_state.shortcut_id.clone();

@@ -298,6 +298,7 @@ pub unsafe fn dispatch(hwnd: HWND, id: i32, reported: Key) {
         Action::Shortcut { id } => {
             let item = APP_STATE.with(|cell| {
                 let guard = cell.try_borrow().ok()?;
+                if id == "recent_button" { return guard.as_ref()?.user_cfg.recent_item.clone(); }
                 guard
                     .as_ref()?
                     .categories

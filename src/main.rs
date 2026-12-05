@@ -45,6 +45,7 @@ mod shortcut_drag;
 mod external_drop;
 mod dialog_layout;
 mod dialog_scrollbars;
+mod plugins;
 mod popup;
 mod renderer;
 mod search;
@@ -289,6 +290,7 @@ struct AppState {
     list_background: Option<skin_assets::RgbaSurface>,
     hotkey_cfg: HotkeyConfig,
     data_store: AppDataStore,
+    plugins: Vec<plugins::Plugin>,
     skins: Vec<SkinEntry>,
     active_skin_index: usize,
     selected_skin_index: usize,
@@ -330,6 +332,10 @@ impl AppState {
     /// 初始化应用程序状态
     fn new(base_dir: PathBuf, initial_menu: ActivePopupMenu) -> Result<Self, String> {
         let mut user_cfg = UserConfig::load(&base_dir);
+        if let Some(item) = &mut user_cfg.recent_item {
+            item.custom_icon_16 = load_custom_icon_16(&targets::resolve_path(&base_dir, &item.icon_key))
+                .or_else(|| load_custom_icon_16(&targets::resolve_path(&base_dir, &item.target_path)));
+        }
         // 首次启动立即落盘完整默认配置；已有配置保持原样，运行期选项随后应用。
         if !base_dir.join("user/config.ini").exists() {
             user_cfg.try_save(&base_dir)
@@ -339,6 +345,7 @@ impl AppState {
         let hotkey_cfg = HotkeyConfig::load(&base_dir);
         let data_store = AppDataStore::load(&base_dir);
 
+        let plugins = plugins::scan(&base_dir);
         let skins = scan_skins(&base_dir);
         if skins.is_empty() {
             return Err(format!(
@@ -369,6 +376,7 @@ impl AppState {
         Ok(Self {
             plan,
             scheduler: schedule_runtime::Runtime::new(),
+            plugins,
             base_dir,
             main_hwnd: 0,
             modal_hwnd: 0,
@@ -440,6 +448,29 @@ impl AppState {
         Some(group.min(self.categories.get(category)?.groups.len() - 1))
     }
 
+    fn recent_editor(&self) -> ActiveModal {
+        let mut modal = self.make_new_shortcut_modal(self.active_category, 0, String::new(), String::new(), String::new(), None, "");
+        if let ActiveModal::EditShortcut(editor) = &mut modal {
+            editor.recent_button = true;
+            if let Some(item) = &self.user_cfg.recent_item {
+                editor.shortcut_id = "recent_button".into();
+                editor.hotkey = self.hotkey_cfg.find_key_by_shortcut_id("recent_button").unwrap_or("").into();
+                editor.title = item.name.clone();
+                editor.target_path = item.target_path.clone();
+                editor.target_kind_hint = Some(item.target_kind);
+                editor.icon_key = item.icon_key.clone();
+                editor.pending_icon_16 = item.custom_icon_16.clone();
+                editor.text_color = item.text_color;
+                editor.use_default_color = item.use_default_color;
+                editor.args = item.args.clone();
+                editor.work_dir = item.work_dir.clone();
+                editor.remark = item.remark.clone();
+                editor.minimize_on_run = item.minimize_on_run;
+            }
+        }
+        modal
+    }
+
     fn persist_data(&mut self) {
         self.data_store
             .sync_from_runtime_tree(&self.categories, &self.base_dir);
@@ -488,6 +519,7 @@ impl AppState {
         Some(ActiveModal::EditShortcut(EditShortcutDialogState {
             target_kind_hint: Some(item.target_kind),
             is_new: false,
+            recent_button: false,
             shortcut_id: item.id.clone(),
             cat_idx,
             grp_idx,
@@ -530,6 +562,7 @@ impl AppState {
         ActiveModal::EditShortcut(EditShortcutDialogState { use_default_color: true,
             target_kind_hint: None,
             is_new: true,
+            recent_button: false,
             shortcut_id: new_id,
             cat_idx,
             grp_idx,
@@ -607,7 +640,8 @@ thread_local! {
 fn is_native_modal(modal: &ActiveModal) -> bool {
     matches!(
         modal,
-        ActiveModal::About
+        ActiveModal::RecentSettings
+            | ActiveModal::About
             | ActiveModal::SkinManager
             | ActiveModal::CategoryManager { .. }
             | ActiveModal::ColumnSort { .. }
@@ -1103,6 +1137,10 @@ fn launch_shortcut(item: &ShortcutItem, hwnd: HWND) {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(app) = guard.as_mut() {
                 app.selected_shortcuts.clear();
+                if !app.user_cfg.recent_locked {
+                    app.user_cfg.remember_launch(item);
+                    app.user_cfg.save(&app.base_dir);
+                }
             }
         }
     });
@@ -1404,6 +1442,7 @@ fn handle_main_menu_action(app: &mut AppState, action: MenuAction) -> Option<Act
 
 /// 延迟到 RefCell 借用释放后再弹出的系统原生对话框请求（彻底避免模态消息循环重入 Panic）
 enum DeferredDialogRequest {
+    RecentEdit,
     None,
     ColumnAction(usize, usize, column_dialog::Action),
     NewColumn(usize),
@@ -1560,6 +1599,14 @@ fn handle_item_menu_action(
     indices.sort_unstable();
 
     match menu_item.action {
+        ItemMenuAction::SendToRecent => {
+            if let Some(item) = shortcut_at(app, target_shortcut) {
+                app.user_cfg.recent_item = Some(item.clone());
+                app.user_cfg.recent_locked = true;
+                app.user_cfg.save(&app.base_dir);
+            }
+            None
+        }
         ItemMenuAction::Delete => {
             if let Some(cat) = app.categories.get_mut(cat_idx) {
                 if let Some(grp) = cat.groups.get_mut(grp_idx) {
@@ -1670,6 +1717,8 @@ unsafe fn apply_cursor_for_hit(target: HitTarget) {
         | HitTarget::CategoryTab(_)
         | HitTarget::GroupSearch(_)
         | HitTarget::ColumnMenuItem(_)
+        | HitTarget::PreviewIcon
+        | HitTarget::RecentMenuItem(_)
         | HitTarget::CategoryMenuItem(_)
         | HitTarget::GroupBar(_)
         | HitTarget::ListScroll(_)
@@ -1678,6 +1727,7 @@ unsafe fn apply_cursor_for_hit(target: HitTarget) {
         | HitTarget::SearchModeItem(_)
         | HitTarget::TrayShortcut(_)
         | HitTarget::PopupMenuItem(_)
+        | HitTarget::PluginItem(_)
         | HitTarget::SkinQuickMenuItem(_)
         | HitTarget::ContextMenuItem(_)
         | HitTarget::ItemMenuItem(_)
@@ -2389,6 +2439,7 @@ unsafe extern "system" fn main_wnd_proc(
             let mut skin_hrgn: HRGN = 0;
             let mut topmost = None;
             let mut browse_location = None;
+            let mut plugin_to_launch = None;
             let mut shortcut_to_launch = None;
             let mut close_requested = false;
             let mut minimize_requested = false;
@@ -2438,6 +2489,19 @@ unsafe extern "system" fn main_wnd_proc(
 
                         if up_target == pressed {
                             match up_target {
+                                HitTarget::ToolButton(ToolButtonKind::Status) => {
+                                    app.menu_scroll = 0;
+                                    app.popup_menu = if matches!(app.popup_menu, ActivePopupMenu::Plugins { .. }) {
+                                        ActivePopupMenu::None
+                                    } else {
+                                        app.plugins = plugins::scan(&app.base_dir);
+                                        ActivePopupMenu::Plugins { count: app.plugins.len() }
+                                    };
+                                }
+                                HitTarget::PluginItem(index) => {
+                                    plugin_to_launch = app.plugins.get(index).map(|p| p.executable.clone());
+                                    app.popup_menu = ActivePopupMenu::None;
+                                }
                                 HitTarget::SearchBtn => {
                                     app.menu_scroll = 0;
                                     if app.popup_menu == ActivePopupMenu::SearchMode {
@@ -2523,6 +2587,20 @@ unsafe extern "system" fn main_wnd_proc(
                                         selected_idx: sel,
                                         dragging_idx: None,
                                     });
+                                }
+                                HitTarget::PreviewIcon => {
+                                    shortcut_to_launch = app.user_cfg.recent_item.clone();
+                                }
+                                HitTarget::RecentMenuItem(index) => {
+                                    app.popup_menu = ActivePopupMenu::None;
+                                    match index {
+                                        0 => app.user_cfg.recent_locked = !app.user_cfg.recent_locked,
+                                        1 => app.user_cfg.recent_item = None,
+                                        2 => modal_to_open = Some(app.recent_editor()),
+                                        3 => modal_to_open = Some(ActiveModal::RecentSettings),
+                                        _ => {}
+                                    }
+                                    app.user_cfg.save(&app.base_dir);
                                 }
                                 HitTarget::CategoryTab(cat_idx) => {
                                     if cat_idx < app.categories.len() {
@@ -2682,6 +2760,12 @@ unsafe extern "system" fn main_wnd_proc(
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
             }
+            if let Some(path) = plugin_to_launch {
+                let directory = path.parent().unwrap_or(&path).to_string_lossy();
+                if !launch_target_url_or_path(&path.to_string_lossy(), "", &directory, hwnd) {
+                    advanced_runtime::message(hwnd, "无法启动插件，请检查程序是否存在或可运行。");
+                }
+            }
             if let Some(item) = shortcut_to_launch { launch_shortcut(&item, hwnd); }
             if let Some(topmost) = topmost {
                 let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
@@ -2831,7 +2915,10 @@ unsafe extern "system" fn main_wnd_proc(
                             app.user_cfg.window_width,
                             app.user_cfg.window_height,
                         );
-                        if let HitTarget::CategoryTab(category) = target {
+                        if target == HitTarget::PreviewIcon {
+                            app.menu_scroll = 0;
+                            app.popup_menu = ActivePopupMenu::Recent { x: mx, y: my };
+                        } else if let HitTarget::CategoryTab(category) = target {
                             app.menu_scroll = 0;
                             app.popup_menu = ActivePopupMenu::CategoryMenu { x: mx, y: my, category };
                         } else if let HitTarget::GroupBar(group) | HitTarget::GroupSearch(group) = target {
@@ -3029,6 +3116,7 @@ unsafe extern "system" fn main_wnd_proc(
                             search_query: if main_search::control(hwnd) == 0 { &app.search_query } else { "" },
                             popup_menu: ActivePopupMenu::None,
                             menu_scroll: app.menu_scroll,
+                            plugins: &app.plugins,
                             skins: &app.skins,
                             active_skin_index: app.active_skin_index,
                             selected_skin_index: app.selected_skin_index,
@@ -4105,6 +4193,14 @@ unsafe extern "system" fn native_modal_wnd_proc(
                                 }
                             }
 
+                            ActiveModal::RecentSettings => {
+                                if ctrl_id == 1901 { deferred = DeferredDialogRequest::RecentEdit; }
+                                if ctrl_id == IDOK {
+                                    app.user_cfg.recent_locked = SendMessageW(GetDlgItem(hwnd, 1902), windows_sys::Win32::UI::WindowsAndMessaging::BM_GETCHECK, 0, 0) != 0;
+                                    app.user_cfg.save(&app.base_dir);
+                                    close_after = true;
+                                }
+                            }
                             ActiveModal::EditShortcut(ed) => {
                                 if ctrl_id == IDOK {
                                     let ed_copy = ed.clone();
@@ -4144,6 +4240,10 @@ unsafe extern "system" fn native_modal_wnd_proc(
 
             // 借用释放后再弹出原生文件/目录/图标选择框
             match deferred {
+                DeferredDialogRequest::RecentEdit => {
+                    let modal = APP_STATE.with(|cell| cell.try_borrow().ok().and_then(|g| g.as_ref().map(|app| app.recent_editor())));
+                    if let Some(modal) = modal { show_centered_modal(modal); }
+                }
                 DeferredDialogRequest::CategoryPickIcon(index) => category_dialog::pick(hwnd, index),
                 DeferredDialogRequest::CategoryAddIcon(index) => category_dialog::add(hwnd, index),
                 DeferredDialogRequest::CategoryManageIcons => category_dialog::manage(hwnd),
@@ -4350,6 +4450,10 @@ fn main() {
         }
     };
 
+    if args.iter().any(|a| a == "--open-plugin-menu") {
+        app_state.popup_menu = ActivePopupMenu::Plugins { count: app_state.plugins.len() };
+    }
+
     if args.iter().any(|a| a == "--cat2") && app_state.categories.len() > 1 {
         app_state.active_category = 1;
     }
@@ -4442,6 +4546,7 @@ fn main() {
                 search_query: &app_state.search_query,
                 popup_menu: app_state.popup_menu,
                 menu_scroll: app_state.menu_scroll,
+                plugins: &app_state.plugins,
                 skins: &app_state.skins,
                 active_skin_index: app_state.active_skin_index,
                 selected_skin_index: app_state.selected_skin_index,

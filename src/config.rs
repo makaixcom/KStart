@@ -241,6 +241,8 @@ pub struct UserConfig {
     pub enable_hotkey: bool,
     /// 启动锁定
     pub startup_lock: bool,
+    pub recent_item: Option<crate::model::ShortcutItem>,
+    pub recent_locked: bool,
     /// 搜索框按回车时使用的模式
     pub search_mode: crate::search::SearchMode,
     pub advanced: crate::advanced::AdvancedSettings,
@@ -281,6 +283,8 @@ impl Default for UserConfig {
             enable_list: true,
             enable_hotkey: true,
             startup_lock: false,
+            recent_item: None,
+            recent_locked: false,
             search_mode: crate::search::SearchMode::default(),
             advanced: crate::advanced::AdvancedSettings::default(),
             window_width: 390,
@@ -291,6 +295,11 @@ impl Default for UserConfig {
 }
 
 impl UserConfig {
+    /// 仅在启动成功后调用；锁定时保留用户指定的目标。
+    pub fn remember_launch(&mut self, item: &crate::model::ShortcutItem) {
+        if !self.recent_locked { self.recent_item = Some(item.clone()); }
+    }
+
     /// 从 `/user/config.ini` 加载用户配置
     pub fn load(base_dir: &Path) -> Self {
         Self::load_from(&base_dir.join("user"))
@@ -327,6 +336,8 @@ impl UserConfig {
             if let Some(v) = map.get("EnableHotkey") {
                 cfg.enable_hotkey = parse_switch(v).unwrap_or(cfg.enable_hotkey);
             }
+            cfg.recent_item = map.get("RecentShortcut").and_then(|v| serde_json::from_str(v).ok());
+            cfg.recent_locked = map.get("RecentLocked").and_then(|v| parse_switch(v)).unwrap_or(false);
             if let Some(v) = map.get("StartupLock") {
                 cfg.startup_lock = parse_switch(v).unwrap_or(cfg.startup_lock);
             }
@@ -399,6 +410,8 @@ impl UserConfig {
             write_ini_value(&mut content, "WindowLeft", &left.to_string());
             write_ini_value(&mut content, "WindowTop", &top.to_string());
         }
+        write_ini_value(&mut content, "RecentShortcut", &self.recent_item.as_ref().and_then(|i| serde_json::to_string(i).ok()).unwrap_or_default());
+        write_ini_value(&mut content, "RecentLocked", if self.recent_locked { "1" } else { "0" });
         self.advanced.write_ini(&mut content);
         content.push_str("\r\n[Verification]\r\n");
         write_ini_value(&mut content, "Login", &verification.login);
@@ -577,6 +590,42 @@ mod hotkey_file_tests {
         HotkeyConfig { bindings: vec![] }.try_save(&root).unwrap();
         assert!(HotkeyConfig::load(&root).bindings.is_empty());
         assert!(fs::read_to_string(user.join("config.ini")).unwrap().contains("Ctrl+F9"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+
+    #[test]
+    fn recent_target_survives_restart_and_lock_preserves_snapshot() {
+        let item: crate::model::ShortcutItem = serde_json::from_value(serde_json::json!({
+            "column_added_at": 0, "id": "sc_recent", "category_id": "cat", "column_id": "col",
+            "name": "测试工具", "target_path": "cmd.exe", "target_kind": "file",
+            "icon_key": "cmd.exe", "args": "/c exit", "work_dir": "", "remark": "独立副本",
+            "text_color": {"r": 0, "g": 0, "b": 0}, "use_default_color": true, "minimize_on_run": false
+        })).unwrap();
+        let root = std::env::temp_dir().join(format!("kstart-recent-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let mut config = UserConfig::default();
+        assert!(config.recent_item.is_none());
+        config.remember_launch(&item);
+        config.recent_locked = true;
+        let mut another = item.clone();
+        another.name = "其他软件".into();
+        config.remember_launch(&another);
+        assert_eq!(config.recent_item.as_ref().unwrap().name, "测试工具");
+        config.save_config_to(&root, &Verification::default()).unwrap();
+        let mut loaded = UserConfig::load_from(&root);
+        assert!(loaded.recent_locked);
+        assert_eq!(loaded.recent_item.as_ref().unwrap().args, "/c exit");
+        loaded.recent_locked = false;
+        loaded.remember_launch(&another);
+        assert_eq!(loaded.recent_item.as_ref().unwrap().name, "其他软件");
+        loaded.recent_item = None;
+        loaded.save_config_to(&root, &Verification::default()).unwrap();
+        assert!(UserConfig::load_from(&root).recent_item.is_none());
         fs::remove_dir_all(root).unwrap();
     }
 }

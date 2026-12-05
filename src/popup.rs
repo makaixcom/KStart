@@ -187,11 +187,11 @@ unsafe fn sync_with_anchor(owner: HWND, screen_anchor: Option<POINT>) {
         } else { match menu {
             ActivePopupMenu::SearchMode => cfg.search_btn_layout.resolve_rect(width, height),
             ActivePopupMenu::SkinQuickMenu => cfg.title_btn_skin.resolve_rect(width, height),
-            ActivePopupMenu::MainMenu => {
+            ActivePopupMenu::MainMenu | ActivePopupMenu::Plugins { .. } => {
                 let button = cfg
                     .tool_buttons
                     .iter()
-                    .find(|button| button.kind == ToolButtonKind::MainMenu)?;
+                    .find(|button| button.kind == if matches!(menu, ActivePopupMenu::Plugins { .. }) { ToolButtonKind::Status } else { ToolButtonKind::MainMenu })?;
                 let image = &app.skin_assets.tool_buttons.get(&button.kind)?.normal;
                 (
                     button.left.resolve(width, height),
@@ -200,7 +200,8 @@ unsafe fn sync_with_anchor(owner: HWND, screen_anchor: Option<POINT>) {
                     image.height as i32,
                 )
             }
-            ActivePopupMenu::ContextMenu { x, y }
+            ActivePopupMenu::Recent { x, y }
+            | ActivePopupMenu::ContextMenu { x, y }
             | ActivePopupMenu::ColumnMenu { x, y, .. }
             | ActivePopupMenu::CategoryMenu { x, y, .. }
             | ActivePopupMenu::ItemMenu { x, y, .. }
@@ -504,6 +505,7 @@ unsafe extern "system" fn wnd_proc(
                     skin_assets: &app.skin_assets,
                     builtin: &app.builtin_icons,
                     user_cfg: &app.user_cfg,
+                    plugins: &app.plugins,
                     skins: &app.skins,
                     categories: &app.categories,
                     active_skin_index: app.active_skin_index,

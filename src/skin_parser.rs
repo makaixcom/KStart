@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 /// RGB 颜色结构体
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RgbColor {
     pub r: u8,
     pub g: u8,

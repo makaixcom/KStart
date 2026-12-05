@@ -634,7 +634,7 @@ impl AppDataStore {
 }
 
 /// 运行时单个快捷方式项
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShortcutItem {
     pub column_added_at: u64,
     pub id: String,
@@ -650,6 +650,7 @@ pub struct ShortcutItem {
     pub text_color: RgbColor,
     pub use_default_color: bool,
     pub minimize_on_run: bool,
+    #[serde(skip)]
     pub custom_icon_16: Option<RgbaSurface>,
 }
 

@@ -50,8 +50,10 @@ pub enum ActivePopupMenu {
     None,
     /// 左下角 16 项主菜单
     MainMenu,
+    Recent { x: i32, y: i32 },
     /// 右上角皮肤按钮弹出的皮肤快捷菜单
     SkinQuickMenu,
+    Plugins { count: usize },
     /// 搜索按钮旁的模式菜单
     SearchMode,
     TrayStart { category: usize, count: usize, x: i32, y: i32 },
@@ -85,6 +87,7 @@ pub struct EditShortcutDialogState {
     pub target_kind_hint: Option<crate::targets::TargetKind>,
     /// true 表示新建模式（点确定时才插入列表），false 表示编辑现有项
     pub is_new: bool,
+    pub recent_button: bool,
     pub shortcut_id: String,
     pub cat_idx: usize,
     pub grp_idx: usize,
@@ -111,6 +114,7 @@ pub struct EditShortcutDialogState {
 pub enum ActiveModal {
     None,
     /// 皮肤管理器窗口
+    RecentSettings,
     SkinManager,
     /// 类别管理窗口
     CategoryManager {
@@ -140,6 +144,7 @@ impl ActiveModal {
     /// 获取当前弹窗独立窗口的目标宽高 `(width, height)`
     pub fn window_size(&self) -> (i32, i32) {
         match self {
+            ActiveModal::RecentSettings => (375, 180),
             ActiveModal::None => (0, 0),
             ActiveModal::SkinManager => (380, 440),
             ActiveModal::CategoryManager { .. } => (380, 405),
@@ -162,6 +167,7 @@ pub enum HitTarget {
     TitleSkin,
     TitleClose,
     PreviewIcon,
+    RecentMenuItem(usize),
     ToolButton(ToolButtonKind),
     CategoryTab(usize),
     GroupBar(usize),
@@ -178,6 +184,7 @@ pub enum HitTarget {
     /// 弹出菜单项
     PopupMenuItem(usize),
     SkinQuickMenuItem(usize),
+    PluginItem(usize),
     ContextMenuItem(usize),
     ItemMenuItem(usize),
     SearchModeItem(usize),
@@ -250,6 +257,7 @@ pub struct RenderState<'a> {
     pub popup_menu: ActivePopupMenu,
     /// 当前弹出菜单的垂直滚动起始行索引
     pub menu_scroll: usize,
+    pub plugins: &'a [crate::plugins::Plugin],
     pub skins: &'a [SkinEntry],
     pub active_skin_index: usize,
     pub selected_skin_index: usize,
@@ -316,6 +324,7 @@ pub fn get_item_menu_rect(win_w: i32, win_h: i32, req_x: i32, req_y: i32) -> (i3
 /// 获取当前弹出菜单的项目总数。
 pub fn popup_item_count(menu: ActivePopupMenu, skins_count: usize) -> usize {
     match menu {
+        ActivePopupMenu::Recent { .. } => 4,
         ActivePopupMenu::MainMenu => build_popup_menu_items(false,false,false,true,true,false).len(),
         ActivePopupMenu::ContextMenu { .. } => build_context_menu_items().len(),
         ActivePopupMenu::ColumnMenu { .. } => crate::header_menu::COLUMN_COUNT,
@@ -323,7 +332,7 @@ pub fn popup_item_count(menu: ActivePopupMenu, skins_count: usize) -> usize {
         ActivePopupMenu::SkinQuickMenu => skins_count + 2,
         ActivePopupMenu::ItemMenu { .. } => 12,
         ActivePopupMenu::SearchMode => SearchMode::OPTIONS.len(),
-        ActivePopupMenu::TrayStart { count, .. } => count,
+        ActivePopupMenu::TrayStart { count, .. } | ActivePopupMenu::Plugins { count } => count,
         ActivePopupMenu::None => 0,
     }
 }
@@ -335,6 +344,7 @@ pub fn popup_rect(
     skins_count: usize,
 ) -> Option<(i32, i32, i32, i32)> {
     match popup_menu {
+        ActivePopupMenu::Recent { x, y } => Some((x, y, 150, 98)),
         ActivePopupMenu::MainMenu => Some(get_popup_menu_rect(win_w, win_h)),
         ActivePopupMenu::SkinQuickMenu => Some(get_skin_quick_menu_rect(win_w, win_h, skins_count)),
         ActivePopupMenu::ContextMenu { x, y } => Some(get_context_menu_rect(win_w, win_h, x, y)),
@@ -344,6 +354,10 @@ pub fn popup_rect(
             let (height, rows) = clamp_menu_height(win_h, count, 24, 8);
             let width = if rows < count { 192 } else { 178 };
             Some((x.clamp(8, (win_w-width-8).max(8)), y.clamp(8,(win_h-height-8).max(8)), width, height))
+        }
+        ActivePopupMenu::Plugins { count } => {
+            let (height, rows) = clamp_menu_height(win_h, count, 8, 8);
+            Some((0, 0, if rows < count { 225 } else { 210 }, height))
         }
         ActivePopupMenu::TrayStart { count, .. } => {
             let (height, rows) = clamp_menu_height(win_h, count, 8, 8);
@@ -395,6 +409,7 @@ pub fn hit_test_popup(
     }
     let index = scroll.min(count.saturating_sub(rows)) + ((y - 1) / 24) as usize;
     match menu {
+        ActivePopupMenu::Recent { .. } => HitTarget::RecentMenuItem(index),
         ActivePopupMenu::MainMenu => HitTarget::PopupMenuItem(index),
         ActivePopupMenu::ColumnMenu { .. } => HitTarget::ColumnMenuItem(index),
         ActivePopupMenu::CategoryMenu { .. } => HitTarget::CategoryMenuItem(index),
@@ -403,6 +418,7 @@ pub fn hit_test_popup(
         ActivePopupMenu::ItemMenu { .. } => HitTarget::ItemMenuItem(index),
         ActivePopupMenu::SearchMode => HitTarget::SearchModeItem(index),
         ActivePopupMenu::TrayStart { .. } => HitTarget::TrayShortcut(index),
+        ActivePopupMenu::Plugins { count } => if index < count { HitTarget::PluginItem(index) } else { HitTarget::None },
         ActivePopupMenu::None => HitTarget::None,
     }
 }
@@ -518,7 +534,7 @@ mod spacing_tests {
                 down_target: HitTarget::None, time_string: "", search_query: "",
                 list_background: None, shortcut_scroll: 0, volume_level: None,
                 tooltip: None, popup_menu: ActivePopupMenu::None, menu_scroll: 0,
-                skins: &[], active_skin_index: 0, selected_skin_index: 0,
+                plugins: &[], skins: &[], active_skin_index: 0, selected_skin_index: 0,
                 dragging_shortcut: None, drag_source: None, marquee_rect: None,
                 selected_shortcuts: &empty,
             };
@@ -598,7 +614,7 @@ mod spacing_tests {
                     down_target: HitTarget::None, time_string: "", search_query: "",
                     list_background: None, shortcut_scroll: 0,
                     volume_level: None, tooltip: None, popup_menu: ActivePopupMenu::None,
-                    menu_scroll: 0, skins: &[], active_skin_index: 0, selected_skin_index: 0,
+                    menu_scroll: 0, plugins: &[], skins: &[], active_skin_index: 0, selected_skin_index: 0,
                     dragging_shortcut: None, drag_source: None, marquee_rect: None, selected_shortcuts: &selection,
                 };
                 let mut canvas = Canvas::new(width, height);
@@ -1070,7 +1086,7 @@ pub fn hit_test_modal(
             }
             HitTarget::None
         }
-        ActiveModal::None | ActiveModal::ScheduleManager(_) | ActiveModal::Search(_) | ActiveModal::Advanced(_) => HitTarget::None,
+        ActiveModal::RecentSettings | ActiveModal::None | ActiveModal::ScheduleManager(_) | ActiveModal::Search(_) | ActiveModal::Advanced(_) => HitTarget::None,
     }
 }
 
@@ -1211,10 +1227,12 @@ pub fn render_main_frame(
     let (px, py, _, _) = cfg.preview_icon_box.resolve_rect(w, h);
     let preview_base = &assets.preview_base;
     canvas.blit(preview_base, px, py);
-    let folder_icon = &builtin.folder_large;
-    let icon_x = px + (preview_base.width as i32 - folder_icon.width as i32) / 2;
-    let icon_y = py + (preview_base.height as i32 - folder_icon.height as i32) / 2;
-    canvas.blit(folder_icon, icon_x, icon_y);
+    let recent = state.user_cfg.recent_item.as_ref();
+    let folder_icon = recent.and_then(|i| i.custom_icon_16.as_ref().or_else(|| builtin.app_icons.get(&i.icon_key))).unwrap_or(&builtin.folder_large);
+    let size = 32.min(preview_base.width as i32).min(preview_base.height as i32);
+    let icon_x = px + (preview_base.width as i32 - size) / 2;
+    let icon_y = py + (preview_base.height as i32 - size) / 2;
+    if recent.is_some() { canvas.blit_stretch(folder_icon, icon_x, icon_y, size, size); }
 
     // 第 3 层：11 个功能按钮
     for btn in &cfg.tool_buttons {
@@ -1507,11 +1525,20 @@ pub fn render_main_frame(
         }));
     }
     // 离线截图保留菜单预览，运行时由独立窗口绘制。
-    if let Some(rect) = popup_rect(state.popup_menu, w, h, state.skins.len()) {
+    if let Some(mut rect) = popup_rect(state.popup_menu, w, h, state.skins.len()) {
+        if matches!(state.popup_menu, ActivePopupMenu::Plugins { .. }) {
+            if let Some(button) = cfg.tool_buttons.iter().find(|b| b.kind == ToolButtonKind::Status) {
+                let button_height = assets.tool_buttons.get(&button.kind)
+                    .map_or(16, |image| image.normal.height as i32);
+                rect.0 = button.left.resolve(w, h).clamp(0, (w - rect.2).max(0));
+                let below = button.top.resolve(w, h) + button_height;
+                rect.1 = if below + rect.3 <= h { below } else { (below - button_height - rect.3).max(0) };
+            }
+        }
         let first_menu_command = texts.len();
         let menu = PopupMenuFrame {
             menu: state.popup_menu, skin_cfg: cfg, skin_assets: assets, builtin,
-            user_cfg: state.user_cfg, skins: state.skins, active_skin_index: state.active_skin_index,
+            user_cfg: state.user_cfg, plugins: state.plugins, skins: state.skins, active_skin_index: state.active_skin_index,
             categories: state.categories,
             scroll: state.menu_scroll, hover: state.hover_target,
         };
@@ -1531,6 +1558,7 @@ pub struct PopupMenuFrame<'a> {
     pub skin_assets: &'a SkinAssets,
     pub builtin: &'a BuiltinIcons,
     pub user_cfg: &'a UserConfig,
+    pub plugins: &'a [crate::plugins::Plugin],
     pub skins: &'a [SkinEntry],
     pub categories: &'a [CategoryTab],
     pub active_skin_index: usize,
@@ -1572,6 +1600,12 @@ pub fn render_popup_menu(
                 canvas, texts, x, y + skin_height, width, 50, 0, &items[count..],
                 |index| hover == HitTarget::SkinQuickMenuItem(count + index));
         },
+        ActivePopupMenu::Recent { .. } => draw!(
+            ["锁定(&L)", "置空(&C)", "修改(&M)", "功能设置(&S)"].iter().enumerate().map(|(index, label)| PopupMenuItem {
+                action: (), label: label.to_string(),
+                icon: if index == 0 { MenuIconKind::Checkbox(frame.user_cfg.recent_locked) } else { MenuIconKind::None },
+                custom_text_color: None, has_separator_below: false,
+            }).collect::<Vec<_>>(), HitTarget::RecentMenuItem),
         ActivePopupMenu::ContextMenu { .. } => draw!(build_context_menu_items(), HitTarget::ContextMenuItem),
         ActivePopupMenu::ColumnMenu { category, group, .. } => {
             let column = frame.categories.get(category).and_then(|cat| cat.groups.get(group));
@@ -1590,6 +1624,20 @@ pub fn render_popup_menu(
             }),
             HitTarget::SearchModeItem
         ),
+        ActivePopupMenu::Plugins { .. } => {
+            let items = frame.plugins.iter().map(|plugin| PopupMenuItem {
+                action: (), label: plugin.name.replace('&', "&&"), icon: MenuIconKind::None,
+                custom_text_color: None, has_separator_below: false,
+            }).collect::<Vec<_>>();
+            draw!(items, HitTarget::PluginItem);
+            let rows = popup_visible_rows(height);
+            let start = frame.scroll.min(items.len().saturating_sub(rows));
+            for (row, plugin) in frame.plugins.iter().skip(start).take(rows).enumerate() {
+                if let Some(icon) = &plugin.icon {
+                    canvas.blit(icon, x + 5, y + 5 + row as i32 * 24);
+                }
+            }
+        }
         ActivePopupMenu::TrayStart { category, .. } => {
             let items = frame.categories.get(category).into_iter().flat_map(|cat| &cat.groups)
                 .flat_map(|group| &group.items).map(|item| PopupMenuItem {
@@ -1942,6 +1990,7 @@ pub fn render_modal_window_frame(
         ActiveModal::EditShortcut(ed) => {
             render_edit_shortcut_dialog(ctx, dw, dh, canvas, &mut texts, ed)
         }
+        ActiveModal::RecentSettings => {},
         ActiveModal::About => render_about_dialog(ctx, dw, dh, canvas, &mut texts),
         ActiveModal::None | ActiveModal::ScheduleManager(_) | ActiveModal::Search(_) | ActiveModal::Advanced(_) => {}
     }
