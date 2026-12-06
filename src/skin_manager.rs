@@ -21,11 +21,8 @@ use windows_sys::Win32::{
 pub const TAB: i32 = 1004;
 pub const DELETE: i32 = 1005;
 pub const PREVIEW: i32 = 1006;
-pub const SCROLL: i32 = 1007;
-const DETAIL_SCROLL: i32 = 1008;
 const TITLE: i32 = 1009;
 const NETWORK: i32 = 1010;
-const SUBCLASS: usize = 0x4b5353;
 thread_local! {static PREVIEW_CACHE:RefCell<Option<(PathBuf,RgbaSurface)>>=const{RefCell::new(None)};}
 
 pub unsafe fn populate(hwnd: HWND, font: HFONT, app: &AppState) {
@@ -56,6 +53,7 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT, app: &AppState) {
         "",
         0,
         WS_BORDER
+            | WS_VSCROLL
             | WS_TABSTOP
             | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_HASSTRINGS) as u32,
         12,
@@ -64,6 +62,7 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT, app: &AppState) {
         588,
         native_dialogs::ID_SKIN_LIST,
     );
+    crate::dialog_scrollbars::install_persistent(list);
     SendMessageW(list, LB_SETITEMHEIGHT, 0, 14);
     for skin in &app.skins {
         SendMessageW(
@@ -74,7 +73,6 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT, app: &AppState) {
         );
     }
     SendMessageW(list, LB_SETCURSEL, app.selected_skin_index, 0);
-    SetWindowSubclass(list, Some(source_proc), SUBCLASS, SCROLL as usize);
     create_ctrl(
         hwnd,
         font,
@@ -102,18 +100,16 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT, app: &AppState) {
         "EDIT",
         &details,
         0,
-        (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+        WS_VSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
         206,
         506,
         524,
         100,
         native_dialogs::ID_SKIN_AUTHOR_EDIT,
     );
-    SetWindowSubclass(edit, Some(source_proc), SUBCLASS, DETAIL_SCROLL as usize);
-    for id in [SCROLL, DETAIL_SCROLL] {
-        create_ctrl(hwnd, font, "SCROLLBAR", "", 0, WS_TABSTOP | SBS_VERT as u32, 164, 38, crate::dialog_scrollbars::WIDTH, 588, id);
-        sync_scrollbar(hwnd, id);
-    }
+    crate::dialog_scrollbars::install_persistent(edit);
+    SetWindowSubclass(edit, Some(detail_proc), 0x4b5353, 0);
+    sync_detail_scrollbar(edit);
     create_ctrl(
         hwnd,
         font,
@@ -170,6 +166,32 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT, app: &AppState) {
     if let Some(skin) = app.skins.get(app.selected_skin_index) {
         update_title(hwnd, &skin.name);
     }
+}
+
+/// 说明区仅在内容超出可见高度时显示原生滚动条。
+unsafe fn sync_detail_scrollbar(hwnd: HWND) {
+    let mut area: RECT = mem::zeroed();
+    GetClientRect(hwnd, &mut area);
+    let dc = GetDC(hwnd);
+    if dc == 0 { return; }
+    let font = SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    let old = if font != 0 { SelectObject(dc, font) } else { 0 };
+    let mut metrics: TEXTMETRICW = mem::zeroed();
+    let measured = GetTextMetricsW(dc, &mut metrics) != 0;
+    if old != 0 { SelectObject(dc, old); }
+    ReleaseDC(hwnd, dc);
+    if !measured { return; }
+    let lines = SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0) as i32;
+    let needed = lines * metrics.tmHeight.max(1) > area.bottom - area.top;
+    let visible = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VSCROLL != 0;
+    if visible != needed { ShowScrollBar(hwnd, SB_VERT, needed as i32); }
+}
+
+unsafe extern "system" fn detail_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize) -> LRESULT {
+    if msg == WM_NCDESTROY { RemoveWindowSubclass(hwnd, Some(detail_proc), id); }
+    let result = DefSubclassProc(hwnd, msg, wp, lp);
+    if matches!(msg, WM_SIZE | WM_SETTEXT) { sync_detail_scrollbar(hwnd); }
+    result
 }
 
 pub unsafe fn update_title(hwnd: HWND, name: &str) {
@@ -247,22 +269,20 @@ pub unsafe fn arrange(hwnd: HWND, w: i32, h: i32, split: i32) {
         positions.push((GetDlgItem(hwnd, id), x, y, width, height));
     };
     move_to(TAB, 12, 8, split - 24, 28);
-    move_to(native_dialogs::ID_SKIN_LIST, 12, 38, split - 34, h - 92);
-    move_to(SCROLL, split - 22, 38, crate::dialog_scrollbars::WIDTH, h - 92);
+    move_to(native_dialogs::ID_SKIN_LIST, 12, 30, split - 24, h - 82);
     move_to(TITLE, split + 12, 10, w - split - 24, 22);
-    move_to(PREVIEW, split + 12, 38, w - split - 24, (h - 224).max(40));
+    move_to(PREVIEW, split + 12, 38, w - split - 24, (h - 172).max(40));
     move_to(
         native_dialogs::ID_SKIN_AUTHOR_EDIT,
         split + 12,
-        h - 174,
-        w - split - 34,
-        100,
+        h - 124,
+        w - split - 24,
+        70,
     );
-    move_to(DETAIL_SCROLL, w - 22, h - 174, crate::dialog_scrollbars::WIDTH, 100);
     move_to(NETWORK, split + 12, 62, w - split - 24, 48);
-    move_to(native_dialogs::ID_SKIN_APPLY, w - 184, h - 74, 78, 26);
-    move_to(DELETE, w - 96, h - 74, 78, 26);
-    move_to(IDCANCEL, w - 96, h - 38, 78, 26);
+    move_to(native_dialogs::ID_SKIN_APPLY, w - 276, h - 40, 78, 26);
+    move_to(DELETE, w - 188, h - 40, 78, 26);
+    move_to(IDCANCEL, w - 100, h - 40, 78, 26);
     let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW;
     let mut batch = BeginDeferWindowPos(positions.len() as i32);
     for &(control, x, y, width, height) in &positions {
@@ -275,8 +295,6 @@ pub unsafe fn arrange(hwnd: HWND, w: i32, h: i32, split: i32) {
             SetWindowPos(control, 0, x, y, width, height, flags);
         }
     }
-    sync_scrollbar(hwnd, SCROLL);
-    sync_scrollbar(hwnd, DETAIL_SCROLL);
     // 分隔条拖动后必须擦除旧控件区域，在本窗口合成缓冲中统一重绘，避免残影和擦除闪烁。
     RedrawWindow(hwnd, ptr::null(), 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
@@ -310,10 +328,8 @@ pub unsafe fn notify(hwnd: HWND, param: LPARAM) -> bool {
     let local = SendMessageW(GetDlgItem(hwnd, TAB), TCM_GETCURSEL, 0, 0) == 0;
     for id in [
         native_dialogs::ID_SKIN_LIST,
-        SCROLL,
         PREVIEW,
         native_dialogs::ID_SKIN_AUTHOR_EDIT,
-        DETAIL_SCROLL,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if local { SW_SHOW } else { SW_HIDE });
     }
@@ -341,50 +357,17 @@ pub unsafe fn notify(hwnd: HWND, param: LPARAM) -> bool {
     true
 }
 
-unsafe fn scroll_info(parent: HWND, bar: i32) -> (HWND, usize, usize, usize, i32) {
-    let source = GetDlgItem(
-        parent,
-        if bar == SCROLL {
-            native_dialogs::ID_SKIN_LIST
-        } else {
-            native_dialogs::ID_SKIN_AUTHOR_EDIT
-        },
-    );
-    let mut rect: RECT = mem::zeroed();
-    GetClientRect(source, &mut rect);
-    let (count, top, line) = if bar == SCROLL {
-        (
-            SendMessageW(source, LB_GETCOUNT, 0, 0),
-            SendMessageW(source, LB_GETTOPINDEX, 0, 0),
-            SendMessageW(source, LB_GETITEMHEIGHT, 0, 0).max(1) as i32,
-        )
-    } else {
-        (
-            SendMessageW(source, EM_GETLINECOUNT, 0, 0),
-            SendMessageW(source, EM_GETFIRSTVISIBLELINE, 0, 0),
-            14,
-        )
-    };
-    (
-        source,
-        count.max(0) as usize,
-        ((rect.bottom - rect.top) / line).max(1) as usize,
-        top.max(0) as usize,
-        rect.bottom,
-    )
-}
-
 pub unsafe fn draw(draw: &DRAWITEMSTRUCT, app: &AppState) -> bool {
     let id = draw.CtlID as i32;
     if ![native_dialogs::ID_SKIN_LIST, PREVIEW].contains(&id) {
         return false;
     }
-    let background = crate::advanced_style::PAGE;
+    let background = GetSysColor(COLOR_BTNFACE);
     let rgb = background.to_le_bytes();
     FillRect(
         draw.hDC,
         &draw.rcItem,
-        crate::advanced_style::static_color(draw.hDC),
+        GetSysColorBrush(COLOR_BTNFACE),
     );
     if id == native_dialogs::ID_SKIN_LIST {
         if let Some(skin) = app.skins.get(draw.itemID as usize) {
@@ -444,98 +427,6 @@ pub unsafe fn draw(draw: &DRAWITEMSTRUCT, app: &AppState) -> bool {
             );
         }
     }
-    true
-}
-
-unsafe fn scroll_to(parent: HWND, bar: i32, position: usize) {
-    let (source, total, visible, old, _) = scroll_info(parent, bar);
-    let position = position.min(total.saturating_sub(visible));
-    if bar == SCROLL {
-        SendMessageW(source, LB_SETTOPINDEX, position, 0);
-    } else {
-        SendMessageW(source, EM_LINESCROLL, 0, position as isize - old as isize);
-    }
-    sync_scrollbar(parent, bar);
-}
-
-unsafe extern "system" fn source_proc(
-    hwnd: HWND,
-    msg: u32,
-    wp: WPARAM,
-    lp: LPARAM,
-    id: usize,
-    bar: usize,
-) -> LRESULT {
-    if msg == WM_NCDESTROY {
-        RemoveWindowSubclass(hwnd, Some(source_proc), id);
-        return DefSubclassProc(hwnd, msg, wp, lp);
-    }
-    if msg == WM_MOUSEWHEEL {
-        let parent = GetParent(hwnd);
-        let (_, _, _, top, _) = scroll_info(parent, bar as i32);
-        scroll_to(
-            parent,
-            bar as i32,
-            (top as isize - ((wp >> 16) as i16 as isize / 120) * 3).max(0) as usize,
-        );
-        return 0;
-    }
-    let result = DefSubclassProc(hwnd, msg, wp, lp);
-    if [
-        WM_KEYDOWN,
-        WM_SIZE,
-        WM_SETTEXT,
-        LB_SETTOPINDEX,
-        EM_LINESCROLL,
-        LB_ADDSTRING,
-        LB_RESETCONTENT,
-    ]
-    .contains(&msg)
-    {
-        sync_scrollbar(GetParent(hwnd), bar as i32);
-    }
-    result
-}
-
-/// 滚动范围、页大小和滑块位置交给系统 SCROLLBAR 绘制与跟踪。
-unsafe fn sync_scrollbar(parent: HWND, id: i32) {
-    let bar = GetDlgItem(parent, id);
-    if bar == 0 { return; }
-    let (_, total, visible, top, _) = scroll_info(parent, id);
-    let info = SCROLLINFO {
-        cbSize: mem::size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL,
-        nMin: 0,
-        nMax: total.saturating_sub(1) as i32,
-        nPage: visible as u32,
-        nPos: top as i32,
-        nTrackPos: 0,
-    };
-    SetScrollInfo(bar, SB_CTL, &info, 1);
-}
-
-pub unsafe fn vscroll(parent: HWND, wp: WPARAM, lp: LPARAM) -> bool {
-    let bar = lp as HWND;
-    let id = GetDlgCtrlID(bar);
-    if bar == 0 || !matches!(id, SCROLL | DETAIL_SCROLL) { return false; }
-    let (_, total, visible, top, _) = scroll_info(parent, id);
-    let position = match (wp & 0xffff) as i32 {
-        SB_LINEUP => top.saturating_sub(1),
-        SB_LINEDOWN => top + 1,
-        SB_PAGEUP => top.saturating_sub(visible),
-        SB_PAGEDOWN => top + visible,
-        SB_TOP => 0,
-        SB_BOTTOM => total,
-        SB_THUMBPOSITION | SB_THUMBTRACK => {
-            let mut info: SCROLLINFO = mem::zeroed();
-            info.cbSize = mem::size_of::<SCROLLINFO>() as u32;
-            info.fMask = SIF_TRACKPOS;
-            GetScrollInfo(bar, SB_CTL, &mut info);
-            info.nTrackPos.max(0) as usize
-        }
-        _ => return true,
-    };
-    scroll_to(parent, id, position);
     true
 }
 
@@ -621,7 +512,7 @@ pub unsafe fn delete(hwnd: HWND) {
                 &details(skin),
             );
         }
-        for id in [PREVIEW, SCROLL, DETAIL_SCROLL] {
+        for id in [PREVIEW] {
             InvalidateRect(GetDlgItem(hwnd, id), ptr::null(), 1);
         }
     }

@@ -77,11 +77,7 @@ pub unsafe fn install(hwnd: HWND, custom: bool) {
     let mut children = (hwnd, Vec::new());
     EnumChildWindows(hwnd, Some(collect), &mut children as *mut _ as LPARAM);
     let skin = GetDlgItem(hwnd, crate::native_dialogs::ID_SKIN_LIST) != 0;
-    if skin {
-        // 分隔条连续移动多个原生子控件，仅此窗口合成后统一呈现，避免擦除阶段露出背景。
-        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        SetWindowLongW(hwnd, GWL_EXSTYLE, (ex_style | WS_EX_COMPOSITED) as i32);
-    }
+    // 皮肤列表滚动应局部更新，整窗合成会使未变化的预览区反复重绘。
     let grip = CreateWindowExW(
         0,
         crate::to_wide("SCROLLBAR").as_ptr(),
@@ -102,7 +98,7 @@ pub unsafe fn install(hwnd: HWND, custom: bool) {
         grip,
         custom,
         skin,
-        split: 194,
+        split: 210,
         dragging: false,
     }));
     let data = Box::into_raw(state);
@@ -132,8 +128,8 @@ pub unsafe fn install(hwnd: HWND, custom: bool) {
         0,
         0,
         0,
-        bounds.right - bounds.left,
-        bounds.bottom - bounds.top,
+        if skin { 600 } else { bounds.right - bounds.left },
+        if skin { 500 } else { bounds.bottom - bounds.top },
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
     );
     center_on_screen(hwnd);
@@ -184,9 +180,24 @@ unsafe fn arrange(hwnd: HWND, state: &Layout) {
     let size = client(hwnd);
     let (w, h) = (size.right.max(1), size.bottom.max(1));
     let system = crate::hotkey_dialog::layout_system_dialog(hwnd);
+    let search = GetDlgItem(hwnd, crate::search_dialog::ID_QUERY) != 0
+        && GetDlgItem(hwnd, crate::search_dialog::ID_RESULTS) != 0;
     for child in &state.children {
         let r = child.rect;
         if state.skin || system {
+            continue;
+        }
+        if search {
+            // 搜索窗只拉伸结果列表，其余控件保持原尺寸；底栏跟随窗口下沿。
+            let id = GetDlgCtrlID(child.hwnd);
+            let (dx, dy) = (w - state.base.0, h - state.base.1);
+            let result = id == crate::search_dialog::ID_RESULTS;
+            let bottom = r.top >= state.base.1 - 40;
+            move_control(child.hwnd,
+                r.left + if id == IDCANCEL { dx } else { 0 },
+                r.top + if bottom { dy } else { 0 },
+                r.right - r.left + if result { dx } else { 0 },
+                r.bottom - r.top + if result { dy } else { 0 });
             continue;
         }
         move_control(
@@ -230,9 +241,10 @@ unsafe extern "system" fn proc(
     }
     if msg == WM_GETMINMAXINFO {
         if let Ok(s) = cell.try_borrow() {
+            let search = GetDlgItem(hwnd, crate::search_dialog::ID_RESULTS) != 0;
             let mut r = RECT {
-                right: s.base.0 * 4 / 5,
-                bottom: s.base.1 * 4 / 5,
+                right: if search { s.base.0 } else { s.base.0 * 4 / 5 },
+                bottom: if search { s.base.1 } else { s.base.1 * 4 / 5 },
                 ..mem::zeroed()
             };
             if !s.custom {

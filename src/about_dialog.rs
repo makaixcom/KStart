@@ -4,7 +4,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
     Graphics::Gdi::{FillRect, GetSysColor, GetSysColorBrush, COLOR_BTNFACE, HFONT},
     UI::{Controls::{DRAWITEMSTRUCT, ICC_LINK_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx,
-        NMHDR, NM_CLICK, NM_RETURN}, WindowsAndMessaging::*},
+        NMHDR, NMLINK, NM_CLICK, NM_RETURN}, WindowsAndMessaging::*},
 };
 
 const BANNER: i32 = 1700;
@@ -28,7 +28,7 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT) {
         0, 0, 160, 43, 350, 20, -1);
     create_ctrl(hwnd, font, "STATIC", "联系我们", 0, 0, 155, 74, 355, 20, -1);
     create_ctrl(hwnd, font, "SysLink",
-        "主页: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>\r\n网盘: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>\r\n微信群: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>",
+        "主页: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>\r\n网盘: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>\r\nGitHub: <a href=\"https://github.com/makaixcom/KStart\">https://github.com/makaixcom/KStart</a>",
         0, WS_TABSTOP | LWS_TRANSPARENT, 170, 96, 325, 70, LINKS);
     create_ctrl(hwnd, font, "STATIC", "软件介绍:", 0, 0, 155, 190, 355, 20, -1);
     create_ctrl(hwnd, font, "EDIT", DESCRIPTION, WS_EX_CLIENTEDGE,
@@ -44,8 +44,14 @@ pub unsafe fn notify(hwnd: HWND, lp: LPARAM) -> bool {
     let Some(header) = (lp as *const NMHDR).as_ref() else { return false; };
     if !matches!(header.idFrom as i32, LINKS)
         || !matches!(header.code, NM_CLICK | NM_RETURN) { return false; }
-    // 仅打开固定链接；通知处理不持有 APP_STATE 借用。
-    crate::launch_target_url_or_path("http://www.makaix.com", "", "", hwnd);
+    // 按被点击的链接序号选择固定地址；通知处理不持有 APP_STATE 借用。
+    let link = &*(lp as *const NMLINK);
+    let url = match link.item.iLink {
+        0 | 1 => "http://www.makaix.com",
+        2 => "https://github.com/makaixcom/KStart",
+        _ => return false,
+    };
+    crate::launch_target_url_or_path(url, "", "", hwnd);
     true
 }
 

@@ -283,6 +283,11 @@ struct AppState {
     base_dir: PathBuf,
     main_hwnd: HWND,
     modal_hwnd: HWND,
+    // 未参与当前消息处理的独立窗口及其草稿、原生标志和编辑器父窗口。
+    other_modals: Vec<(HWND, ActiveModal, bool, HWND)>,
+    modal_creating: bool,
+    // 最近使用的设置窗口在编辑期间保留，关闭编辑器后恢复。
+    recent_settings_hwnd: HWND,
     /// 当前打开的独立弹窗是否为 Windows 原生控件弹窗
     modal_is_native: bool,
     user_cfg: UserConfig,
@@ -380,6 +385,9 @@ impl AppState {
             base_dir,
             main_hwnd: 0,
             modal_hwnd: 0,
+            other_modals: Vec::new(),
+            modal_creating: false,
+            recent_settings_hwnd: 0,
             modal_is_native: false,
             time_string: format_current_time(&user_cfg.advanced),
             list_background,
@@ -651,6 +659,26 @@ fn is_native_modal(modal: &ActiveModal) -> bool {
     )
 }
 
+/// 将收到消息的窗口状态切入原有处理流程，窗口之间不共享编辑草稿。
+fn activate_modal_window(hwnd: HWND) {
+    if hwnd == 0 { return; }
+    APP_STATE.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else { return; };
+        let Some(app) = guard.as_mut() else { return; };
+        if app.modal_creating || app.modal_hwnd == hwnd { return; }
+        let Some(index) = app.other_modals.iter().position(|entry| entry.0 == hwnd) else { return; };
+        let (next_hwnd, next, native, parent) = app.other_modals.remove(index);
+        if app.modal_hwnd != 0 {
+            app.other_modals.push((app.modal_hwnd, std::mem::replace(&mut app.modal, next),
+                app.modal_is_native, app.recent_settings_hwnd));
+        } else { app.modal = next; }
+        app.modal_hwnd = next_hwnd;
+        app.modal_is_native = native;
+        app.recent_settings_hwnd = parent;
+        app.modal_hover_target = HitTarget::None;
+    });
+}
+
 /// 打开或更新使用原生 Windows 控件的独立居中弹窗窗口。
 fn show_centered_modal(modal: ActiveModal) {
     let owner = APP_STATE.with(|cell| cell.try_borrow().ok()
@@ -660,12 +688,10 @@ fn show_centered_modal(modal: ActiveModal) {
         if let Some(owner) = owner { unsafe { advanced_window::restore_docked(owner); } }
     }
     if let ActiveModal::HotkeyManager(shortcut) = &modal {
-        close_modal_window();
         hotkey_dialog::open(shortcut.as_deref());
         return;
     }
     if let ActiveModal::ScheduleManager(shortcut) = &modal {
-        close_modal_window();
         schedule_dialog::open(shortcut.as_deref());
         return;
     }
@@ -674,30 +700,48 @@ fn show_centered_modal(modal: ActiveModal) {
         return;
     }
 
+    // 管理类窗口只保留一份；重复打开时激活已有窗口，保留未提交的表单。
+    let existing = APP_STATE.with(|cell| {
+        let guard = cell.try_borrow().ok()?;
+        let app = guard.as_ref()?;
+        if matches!(modal, ActiveModal::EditShortcut(_) | ActiveModal::Search(_)) { return None; }
+        let same = |other: &ActiveModal| std::mem::discriminant(other) == std::mem::discriminant(&modal);
+        if app.modal_hwnd != 0 && (same(&app.modal)
+            || matches!(modal, ActiveModal::RecentSettings) && app.recent_settings_hwnd != 0) {
+            return Some(app.modal_hwnd);
+        }
+        app.other_modals.iter().find(|entry| same(&entry.1)
+            || matches!(modal, ActiveModal::RecentSettings) && entry.3 != 0).map(|entry| entry.0)
+    });
+    if let Some(hwnd) = existing {
+        activate_modal_window(hwnd);
+        unsafe { ShowWindow(hwnd, SW_SHOWNORMAL); SetForegroundWindow(hwnd); }
+        return;
+    }
     let use_native = is_native_modal(&modal);
     let is_search = matches!(modal, ActiveModal::Search(_));
-    let mut existing_hwnd: HWND = 0;
     let mut owner_hwnd: HWND = 0;
     APP_STATE.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(app) = guard.as_mut() {
-                existing_hwnd = app.modal_hwnd;
+                app.modal_creating = true;
+                let previous = std::mem::replace(&mut app.modal, modal);
+                let parent = if app.modal_hwnd == 0 { app.recent_settings_hwnd } else { 0 };
+                if app.modal_hwnd != 0 {
+                    app.other_modals.push((app.modal_hwnd, previous, app.modal_is_native, app.recent_settings_hwnd));
+                }
+                app.recent_settings_hwnd = parent;
                 app.modal_hwnd = 0;
-                app.modal = modal;
                 app.modal_is_native = use_native;
                 app.modal_hover_target = HitTarget::None;
                 app.hover_target = HitTarget::None;
                 app.down_target = HitTarget::None;
-                owner_hwnd = app.main_hwnd;
+                owner_hwnd = if app.recent_settings_hwnd != 0 { app.recent_settings_hwnd } else { app.main_hwnd };
             }
         }
     });
 
     unsafe {
-        if existing_hwnd != 0 {
-            DestroyWindow(existing_hwnd);
-        }
-
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
         let screen_h = GetSystemMetrics(SM_CYSCREEN);
         let hinstance = GetModuleHandleW(ptr::null());
@@ -717,8 +761,15 @@ fn show_centered_modal(modal: ActiveModal) {
                 }
             });
             let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE
-                | windows_sys::Win32::UI::WindowsAndMessaging::WS_CLIPCHILDREN;
-            let ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+                | windows_sys::Win32::UI::WindowsAndMessaging::WS_CLIPCHILDREN
+                | if is_search {
+                    windows_sys::Win32::UI::WindowsAndMessaging::WS_MINIMIZEBOX
+                        | windows_sys::Win32::UI::WindowsAndMessaging::WS_MAXIMIZEBOX
+                } else { 0 };
+            // 搜索窗口作为独立任务栏窗口，由系统处理最小化、最大化和还原。
+            let ex_style = if is_search {
+                windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW
+            } else { WS_EX_TOPMOST | WS_EX_TOOLWINDOW };
             let mut wr = RECT {
                 left: 0,
                 top: 0,
@@ -798,6 +849,12 @@ fn show_centered_modal(modal: ActiveModal) {
             }
             InvalidateRect(hwnd, ptr::null(), 0);
         }
+        APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(app) = guard.as_mut() { app.modal_creating = false; }
+            }
+        });
+        if hwnd == 0 { close_modal_window(); }
     }
 }
 
@@ -871,6 +928,7 @@ unsafe fn pick_shortcut_color(hwnd: HWND) {
 /// 关闭并销毁独立弹窗窗口
 fn close_modal_window() {
     let mut target_hwnd: HWND = 0;
+    let mut parent_hwnd: HWND = 0;
     let mut main_hwnd: HWND = 0;
     APP_STATE.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -880,14 +938,31 @@ fn close_modal_window() {
                 app.modal_hover_target = HitTarget::None;
                 target_hwnd = app.modal_hwnd;
                 app.modal_hwnd = 0;
+                parent_hwnd = std::mem::take(&mut app.recent_settings_hwnd);
+                if parent_hwnd != 0 {
+                    app.modal_hwnd = parent_hwnd;
+                    app.modal = ActiveModal::RecentSettings;
+                    app.modal_is_native = true;
+                } else if let Some((hwnd, modal, native, parent)) = app.other_modals.pop() {
+                    app.modal_hwnd = hwnd;
+                    app.modal = modal;
+                    app.modal_is_native = native;
+                    app.recent_settings_hwnd = parent;
+                }
                 main_hwnd = app.main_hwnd;
             }
         }
     });
+    if parent_hwnd != 0 {
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(parent_hwnd, 1); }
+    }
     if target_hwnd != 0 {
         unsafe {
             DestroyWindow(target_hwnd);
         }
+    }
+    if parent_hwnd != 0 {
+        unsafe { SetForegroundWindow(parent_hwnd); }
     }
     if main_hwnd != 0 {
         unsafe {
@@ -1378,7 +1453,6 @@ fn main_menu_action(app: &AppState, item_index: usize) -> Option<MenuAction> {
         app.user_cfg.lock_move,
         app.user_cfg.enable_list,
         app.user_cfg.enable_hotkey,
-        app.user_cfg.startup_lock,
     );
     items.get(item_index).map(|item| item.action)
 }
@@ -2443,7 +2517,6 @@ unsafe extern "system" fn main_wnd_proc(
             let mut shortcut_to_launch = None;
             let mut close_requested = false;
             let mut minimize_requested = false;
-            let mut lock_change = None;
             let mut confirm_delete = None;
 
             APP_STATE.with(|cell| {
@@ -2662,11 +2735,9 @@ unsafe extern "system" fn main_wnd_proc(
                                 HitTarget::PopupMenuItem(menu_idx) => {
                                     let was_topmost = app.user_cfg.always_on_top;
                                     let Some(action) = main_menu_action(app, menu_idx) else { return; };
-                                    if matches!(action, MenuAction::ToggleStartupLock | MenuAction::ExitApp) {
+                                    if action == MenuAction::ExitApp {
                                         app.popup_menu = ActivePopupMenu::None;
-                                        if action == MenuAction::ToggleStartupLock {
-                                            lock_change = Some((app.base_dir.clone(), app.user_cfg.startup_lock));
-                                        } else { close_requested = true; }
+                                        close_requested = true;
                                     } else {
                                         modal_to_open = handle_main_menu_action(app, action);
                                     }
@@ -2747,19 +2818,6 @@ unsafe extern "system" fn main_wnd_proc(
             }
             if close_requested { request_main_close(hwnd, from_popup); }
             if minimize_requested { advanced_window::minimize_main(hwnd); }
-            if let Some((base, locked)) = lock_change {
-                if !locked || advanced_prompt::authenticate(hwnd, &base, true) {
-                    APP_STATE.with(|cell| {
-                        if let Ok(mut guard) = cell.try_borrow_mut() {
-                            if let Some(app) = guard.as_mut() {
-                                app.user_cfg.startup_lock = !locked;
-                                app.user_cfg.save(&app.base_dir);
-                            }
-                        }
-                    });
-                    InvalidateRect(hwnd, ptr::null(), 0);
-                }
-            }
             if let Some(path) = plugin_to_launch {
                 let directory = path.parent().unwrap_or(&path).to_string_lossy();
                 if !launch_target_url_or_path(&path.to_string_lossy(), "", &directory, hwnd) {
@@ -3162,6 +3220,7 @@ unsafe extern "system" fn modal_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg != WM_CREATE { activate_modal_window(hwnd); }
     // 搜索窗口沿用独立弹窗窗口类，并使用系统标题栏和原生子控件。
     if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION {
         return native_modal_wnd_proc(hwnd, msg, wparam, lparam);
@@ -3555,6 +3614,7 @@ unsafe extern "system" fn modal_wnd_proc(
                                 let url = match l_idx {
                                     0 => "http://www.makaix.com",
                                     1 => "http://www.makaix.com",
+                                    2 => "https://github.com/makaixcom/KStart",
                                     _ => "http://www.makaix.com",
                                 };
                                 launch_target_url_or_path(url, "", "", hwnd);
@@ -3716,6 +3776,8 @@ unsafe extern "system" fn native_modal_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    use windows_sys::Win32::Graphics::Gdi::{SetBkMode, SetTextColor, GetSysColor, GetSysColorBrush, COLOR_BTNTEXT, TRANSPARENT};
+    if msg != WM_CREATE { activate_modal_window(hwnd); }
     let is_advanced = || GetDlgItem(hwnd, advanced_dialog::ID_PAGE) != 0;
     match msg {
         WM_CREATE => {
@@ -3793,14 +3855,24 @@ unsafe extern "system" fn native_modal_wnd_proc(
             0
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_VSCROLL => {
-            if skin_manager::vscroll(hwnd, wparam, lparam) { return 0; }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_ERASEBKGND => {
+            if GetDlgItem(hwnd, native_dialogs::ID_SKIN_LIST) != 0 {
+                let mut area: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut area);
+                FillRect(wparam as HDC, &area, GetSysColorBrush(COLOR_BTNFACE));
+                return 1;
+            }
             advanced_style::erase_background(hwnd, wparam as HDC);
             1
         }
         WM_CTLCOLORSTATIC | windows_sys::Win32::UI::WindowsAndMessaging::WM_CTLCOLORBTN => {
+            if GetDlgItem(hwnd, native_dialogs::ID_SKIN_LIST) != 0 {
+                SetBkMode(wparam as HDC, TRANSPARENT as i32);
+                SetTextColor(wparam as HDC, GetSysColor(COLOR_BTNTEXT));
+                return GetSysColorBrush(COLOR_BTNFACE) as LRESULT;
+            }
             advanced_style::static_color(wparam as HDC) as LRESULT
         }
 
@@ -3989,7 +4061,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                                         if let Some(sel) =
                                             native_dialogs::listbox_get_cursel(hwnd, ctrl_id)
                                         {
-                                            if sel < app.skins.len() {
+                                            if sel < app.skins.len() && sel != app.selected_skin_index {
                                                 app.selected_skin_index = sel;
                                                 let author = skin_manager::details(&app.skins[sel]);
                                                 skin_manager::update_title(hwnd, &app.skins[sel].name);
@@ -3998,9 +4070,8 @@ unsafe extern "system" fn native_modal_wnd_proc(
                                                     native_dialogs::ID_SKIN_AUTHOR_EDIT,
                                                     &author,
                                                 );
-                                                InvalidateRect(hwnd, ptr::null(), 1);
-                                                InvalidateRect(GetDlgItem(hwnd, skin_manager::PREVIEW), ptr::null(), 1);
-                                                InvalidateRect(GetDlgItem(hwnd, skin_manager::SCROLL), ptr::null(), 1);
+                                                InvalidateRect(GetDlgItem(hwnd, skin_manager::PREVIEW), ptr::null(), 0);
+
                                             }
                                         }
                                     } else if notif == LBN_DBLCLK {
@@ -4241,8 +4312,23 @@ unsafe extern "system" fn native_modal_wnd_proc(
             // 借用释放后再弹出原生文件/目录/图标选择框
             match deferred {
                 DeferredDialogRequest::RecentEdit => {
-                    let modal = APP_STATE.with(|cell| cell.try_borrow().ok().and_then(|g| g.as_ref().map(|app| app.recent_editor())));
-                    if let Some(modal) = modal { show_centered_modal(modal); }
+                    let request = APP_STATE.with(|cell| {
+                        let mut guard = cell.try_borrow_mut().ok()?;
+                        let app = guard.as_mut()?;
+                        if !matches!(app.modal, ActiveModal::RecentSettings) { return None; }
+                        let modal = app.recent_editor();
+                        let parent = app.modal_hwnd;
+                        app.recent_settings_hwnd = parent;
+                        app.modal_hwnd = 0;
+                        Some((modal, parent))
+                    });
+                    if let Some((modal, parent)) = request {
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(parent, 0);
+                        show_centered_modal(modal);
+                        let created = APP_STATE.with(|cell| cell.try_borrow().ok()
+                            .and_then(|guard| guard.as_ref().map(|app| app.modal_hwnd != 0)));
+                        if created == Some(false) { close_modal_window(); }
+                    }
                 }
                 DeferredDialogRequest::CategoryPickIcon(index) => category_dialog::pick(hwnd, index),
                 DeferredDialogRequest::CategoryAddIcon(index) => category_dialog::add(hwnd, index),
@@ -4730,6 +4816,7 @@ fn main() {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
             if schedule_reminder::handle_message(&msg) { continue; }
+            activate_modal_window(windows_sys::Win32::UI::WindowsAndMessaging::GetAncestor(msg.hwnd, windows_sys::Win32::UI::WindowsAndMessaging::GA_ROOT));
             let mut active_native_dlg: HWND = 0;
             let mut is_search_dialog = false;
             APP_STATE.with(|cell| {

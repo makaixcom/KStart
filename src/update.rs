@@ -17,6 +17,7 @@ pub const CHECK: i32 = 1710;
 const START: i32 = 1711;
 const TEXT: i32 = 1712;
 const VIEW_RELEASE: i32 = 1713;
+const RELEASES_URL: &str = "https://github.com/makaixcom/KStart/releases";
 const PROGRESS: i32 = 1714;
 enum Event {
     Checked(Result<Release, String>),
@@ -165,7 +166,6 @@ unsafe fn create_window(owner: HWND, check_network: bool, background: bool, quie
         hwnd, font, "BUTTON", "关闭", 0, WS_TABSTOP, 412, 292, 88, 28, IDCANCEL,
     );
     EnableWindow(GetDlgItem(hwnd, START), 0);
-    EnableWindow(GetDlgItem(hwnd, VIEW_RELEASE), 0);
     let (tx, rx) = mpsc::channel();
     let worker = tx.clone();
     SetWindowLongPtrW(
@@ -204,10 +204,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             return 0;
         } else if msg == WM_COMMAND && wp as u16 as i32 == VIEW_RELEASE {
-            let url = (*p).release.as_ref().map(|r| r.release_url.clone());
-            if let Some(url) = url {
-                crate::launch_target_url_or_path(&url, "", "", hwnd);
-            }
+            // 浏览发布页无需检查结果，检查中、失败或已是最新版时也可打开。
+            crate::launch_target_url_or_path(RELEASES_URL, "", "", hwnd);
             return 0;
         } else if msg == WM_COMMAND && wp as u16 as i32 == START {
             if !(*p).busy {
@@ -299,7 +297,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     Event::Checked(result) => result.and_then(|release| {
                         (*p).release = None;
                         EnableWindow(GetDlgItem(hwnd, START), 0);
-                        EnableWindow(GetDlgItem(hwnd, VIEW_RELEASE), 0);
                         let latest = version(&release.version)
                             .ok_or("服务器版本号无效（应为 主.次.修订）")?;
                         let current = version(env!("CARGO_PKG_VERSION")).ok_or("当前版本号无效")?;
@@ -320,7 +317,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                             ),
                         );
                         (*p).release = Some(release);
-                        EnableWindow(GetDlgItem(hwnd, VIEW_RELEASE), 1);
                         EnableWindow(GetDlgItem(hwnd, START), i32::from(latest > current));
                         Ok(())
                     }),
@@ -358,7 +354,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     EnableWindow(GetDlgItem(hwnd, IDCANCEL), 1);
                     (*p).release = None;
                     EnableWindow(GetDlgItem(hwnd, START), 0);
-                    EnableWindow(GetDlgItem(hwnd, VIEW_RELEASE), 0);
                     set_ctrl_text(hwnd,TEXT,&format!("升级未完成：\r\n{error}\r\n\r\n请关闭后重新检查，或到 GitHub Release 手动下载。"));
                 } else if exits {
                     return 0;
@@ -490,6 +485,8 @@ mod tests {
                 std::ptr::null(),
             );
             assert_ne!(hwnd, 0);
+            assert_ne!(windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(GetDlgItem(hwnd, VIEW_RELEASE)), 0,
+                "检查尚未完成时也应可查看固定发布页");
             assert_ne!(GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION, 0);
             let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
             (*p).tx
@@ -538,6 +535,7 @@ mod tests {
                 .unwrap();
             SendMessageW(hwnd, WM_TIMER, 1, 0);
             assert!(crate::native_dialogs::get_ctrl_text(hwnd, TEXT).contains("12.0 / 24.0 MB"));
+            assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, VIEW_RELEASE)), 0, "下载期间仍应可查看发布页");
             assert_eq!(
                 SendMessageW(GetDlgItem(hwnd, PROGRESS), PBM_GETPOS, 0, 0),
                 40
@@ -553,6 +551,8 @@ mod tests {
                 (*p).tx.send(Event::Checked(Ok(metadata(v)))).unwrap();
                 SendMessageW(hwnd, WM_TIMER, 1, 0);
                 assert_eq!(IsWindowEnabled(GetDlgItem(hwnd, START)), 0);
+                assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, VIEW_RELEASE)), 0,
+                    "当前版本或旧版本检查结果不应禁用发布页按钮");
             }
             (*p).tx
                 .send(Event::Checked(Err("测试网络故障".into())))
@@ -561,6 +561,7 @@ mod tests {
             assert!(crate::native_dialogs::get_ctrl_text(hwnd, TEXT).contains("测试网络故障"));
             assert!(!crate::native_dialogs::get_ctrl_text(hwnd, TEXT).contains("已是最新版本"));
             assert_eq!(IsWindowEnabled(GetDlgItem(hwnd, START)), 0);
+            assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, VIEW_RELEASE)), 0, "网络失败时仍应可查看发布页");
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
             assert_eq!(IsWindow(hwnd), 0);
         }

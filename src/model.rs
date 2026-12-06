@@ -722,7 +722,6 @@ pub enum MenuAction {
     ToggleLockMove,
     ToggleEnableList,
     ToggleEnableHotkey,
-    ToggleStartupLock,
     OpenAdvancedOptions,
     OpenHotkeyManager,
     OpenScheduleManager,
@@ -813,7 +812,6 @@ pub fn build_popup_menu_items(
     lock_move: bool,
     enable_list: bool,
     enable_hotkey: bool,
-    startup_lock: bool,
 ) -> Vec<PopupMenuItem<MenuAction>> {
     vec![
         PopupMenuItem {
@@ -848,13 +846,6 @@ pub fn build_popup_menu_items(
             action: MenuAction::ToggleEnableHotkey,
             label: "启用热键(&H)".to_string(),
             icon: MenuIconKind::Checkbox(enable_hotkey),
-            custom_text_color: None,
-            has_separator_below: false,
-        },
-        PopupMenuItem {
-            action: MenuAction::ToggleStartupLock,
-            label: "启动锁定(&O)".to_string(),
-            icon: MenuIconKind::Checkbox(startup_lock),
             custom_text_color: None,
             has_separator_below: true,
         },

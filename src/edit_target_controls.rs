@@ -52,6 +52,62 @@ pub unsafe fn refresh(owner: HWND, general: bool) {
 }
 
 pub unsafe fn command(owner: HWND, id: i32) -> bool {
+    if id == FIRST + 3 {
+        let context = crate::APP_STATE.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            let app = guard.as_ref()?;
+            let crate::renderer::ActiveModal::EditShortcut(editor) = &app.modal else { return None; };
+            Some((app.base_dir.clone(), editor.pending_icon_16.clone()))
+        });
+        let Some((base, icon)) = context else { return true; };
+        let initial = (edit_target_kind(owner) == crate::targets::TargetKind::Web).then(|| crate::web_link_dialog::Draft {
+            url: get_ctrl_text(owner, ID_EDIT_PATH), name: get_ctrl_text(owner, ID_EDIT_TITLE),
+            icon, icon_source: get_ctrl_text(owner, ID_EDIT_ICON),
+        });
+        let Some(draft) = crate::web_link_dialog::show_with_initial(owner, base, initial) else { return true; };
+        select_edit_target_kind(owner, crate::targets::TargetKind::Web);
+        for (id, value) in [(ID_EDIT_TITLE, draft.name.as_str()), (ID_EDIT_PATH, draft.url.as_str()),
+            (ID_EDIT_ICON, draft.icon_source.as_str()), (ID_EDIT_ARGS, ""), (ID_EDIT_DIR, "")] {
+            set_ctrl_text(owner, id, value);
+        }
+        crate::APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(app) = guard.as_mut() {
+                    if let crate::renderer::ActiveModal::EditShortcut(editor) = &mut app.modal {
+                        editor.target_kind_hint = Some(crate::targets::TargetKind::Web);
+                        editor.pending_icon_16 = draft.icon;
+                    }
+                }
+            }
+        });
+        refresh_edit_icons(owner);
+        return true;
+    }
+    if id == FIRST + 2 {
+        // 选择器运行自己的消息循环，必须在全局状态借用之外打开。
+        let Some(choice) = crate::hotkey_dialog::choose_system(owner) else { return true; };
+        let base = crate::APP_STATE.with(|cell| cell.try_borrow().ok()?.as_ref().map(|app| app.base_dir.clone()));
+        let Some(base) = base else { return true; };
+        let icon_key = crate::system_icons::relative_path(choice.target, choice.args);
+        let icon = crate::skin_assets::load_custom_icon_16(&base.join(icon_key));
+        select_edit_target_kind(owner, choice.kind);
+        for (id, value) in [(ID_EDIT_TITLE, choice.label), (ID_EDIT_PATH, choice.target),
+            (ID_EDIT_ARGS, choice.args), (ID_EDIT_DIR, ""), (ID_EDIT_ICON, icon_key)] {
+            set_ctrl_text(owner, id, value);
+        }
+        crate::APP_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(app) = guard.as_mut() {
+                    if let crate::renderer::ActiveModal::EditShortcut(editor) = &mut app.modal {
+                        editor.target_kind_hint = Some(choice.kind);
+                        editor.pending_icon_16 = icon;
+                    }
+                }
+            }
+        });
+        refresh_edit_icons(owner);
+        return true;
+    }
     if (FIRST..PATH).contains(&id) {
         let kind = [crate::targets::TargetKind::File, crate::targets::TargetKind::Folder,
             crate::targets::TargetKind::System, crate::targets::TargetKind::Web][(id-FIRST) as usize];

@@ -281,7 +281,7 @@ fn clamp_menu_height(win_h: i32, total_rows: usize, top_margin: i32, bottom_marg
 
 /// 左下角主菜单矩形 `(x, y, w, h)`
 pub fn get_popup_menu_rect(_win_w: i32, win_h: i32) -> (i32, i32, i32, i32) {
-    let count = build_popup_menu_items(false,false,false,true,true,false).len();
+    let count = build_popup_menu_items(false,false,false,true,true).len();
     let (h, vis_rows) = clamp_menu_height(win_h, count, 8, 40);
     let w = if vis_rows < count { 176 } else { 162 };
     let x = 10;
@@ -325,7 +325,7 @@ pub fn get_item_menu_rect(win_w: i32, win_h: i32, req_x: i32, req_y: i32) -> (i3
 pub fn popup_item_count(menu: ActivePopupMenu, skins_count: usize) -> usize {
     match menu {
         ActivePopupMenu::Recent { .. } => 4,
-        ActivePopupMenu::MainMenu => build_popup_menu_items(false,false,false,true,true,false).len(),
+        ActivePopupMenu::MainMenu => build_popup_menu_items(false,false,false,true,true).len(),
         ActivePopupMenu::ContextMenu { .. } => build_context_menu_items().len(),
         ActivePopupMenu::ColumnMenu { .. } => crate::header_menu::COLUMN_COUNT,
         ActivePopupMenu::CategoryMenu { .. } => crate::header_menu::CATEGORY_COUNT,
@@ -1584,7 +1584,7 @@ pub fn render_popup_menu(
         ActivePopupMenu::MainMenu => draw!(
             build_popup_menu_items(
                 frame.user_cfg.always_on_top, frame.user_cfg.pin_to_desktop, frame.user_cfg.lock_move,
-                frame.user_cfg.enable_list, frame.user_cfg.enable_hotkey, frame.user_cfg.startup_lock,
+                frame.user_cfg.enable_list, frame.user_cfg.enable_hotkey,
             ), HitTarget::PopupMenuItem
         ),
         ActivePopupMenu::SkinQuickMenu => {
@@ -1747,8 +1747,7 @@ fn render_generic_popup_menu_with_bar<A: Copy>(
                 if checked {
                     let box_x = menu_x + 3;
                     let box_y = item_y + 2;
-                    canvas.fill_rect(box_x, box_y, 20, 20, mc.item_hover_bg_color);
-                    canvas.stroke_rect(box_x, box_y, 20, 20, mc.item_border_color);
+                    // 勾选贴图自带边框，不再叠加外框。
                     canvas.blit(&assets.menu_check, box_x + 2, box_y + 2);
                 }
             }
@@ -2184,7 +2183,7 @@ fn render_about_dialog(
     let links = [
         "主  页: http://www.makaix.com",
         "网  盘: http://www.makaix.com",
-        "微信群: http://www.makaix.com",
+        "GitHub: https://github.com/makaixcom/KStart",
     ];
     for (idx, &link_txt) in links.iter().enumerate() {
         let ly = 114 + (idx as i32) * 24;

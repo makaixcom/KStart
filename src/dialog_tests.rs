@@ -618,19 +618,35 @@ fn native_column_and_skin_workflows_when_requested() {
             SendMessageW(list, LB_GETTOPINDEX, 0, 0) > top,
             "皮肤列表应支持滚轮滚动"
         );
-        let bar = GetDlgItem(skin, skin_manager::SCROLL);
-        let mut bar_class = [0u16; 32];
-        let len = GetClassNameW(bar, bar_class.as_mut_ptr(), 32);
-        assert_eq!(String::from_utf16_lossy(&bar_class[..len as usize]), "ScrollBar");
-        let mut bar_bounds: RECT = std::mem::zeroed();
-        GetWindowRect(bar, &mut bar_bounds);
-        assert_eq!(bar_bounds.right - bar_bounds.left, dialog_scrollbars::WIDTH);
+        assert_ne!(GetWindowLongW(list, GWL_STYLE) as u32 & WS_VSCROLL, 0,
+            "皮肤列表应使用控件自带的原生滚动条");
+        assert_eq!(GetDlgItem(skin, 1007), 0, "不应再叠加独立滚动条");
         let top = SendMessageW(list, LB_GETTOPINDEX, 0, 0);
-        SendMessageW(skin, WM_VSCROLL, SB_LINEDOWN as usize, bar);
-        assert!(
-            SendMessageW(list, LB_GETTOPINDEX, 0, 0) > top,
-            "共用滚动条下箭头应滚动列表"
-        );
+        SendMessageW(list, WM_VSCROLL, SB_LINEDOWN as usize, 0);
+        assert!(SendMessageW(list, LB_GETTOPINDEX, 0, 0) > top,
+            "原生滚动条下箭头应滚动列表");
+        // 只滚动列表不能重画右侧预览，也不能改变选中皮肤。
+        {
+            use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, RemoveWindowSubclass};
+            unsafe extern "system" fn count_preview(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, data: usize) -> LRESULT {
+                if msg == WM_DRAWITEM && lp != 0 && (*(lp as *const DRAWITEMSTRUCT)).CtlID == skin_manager::PREVIEW as u32 {
+                    let count = &*(data as *const Cell<usize>);
+                    count.set(count.get()+1);
+                }
+                DefSubclassProc(hwnd, msg, wp, lp)
+            }
+            RedrawWindow(skin, ptr::null(), 0, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            let count = Cell::new(0usize);
+            let selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
+            SetWindowSubclass(skin, Some(count_preview), 0x4b535052, &count as *const _ as usize);
+            for _ in 0..32 {
+                SendMessageW(list, WM_VSCROLL, SB_LINEDOWN as usize, 0);
+                UpdateWindow(list);
+            }
+            RemoveWindowSubclass(skin, Some(count_preview), 0x4b535052);
+            assert_eq!(count.get(), 0, "滚动列表不应重绘未变化的皮肤预览");
+            assert_eq!(SendMessageW(list, LB_GETCURSEL, 0, 0), selected, "滚动不能切换选中的皮肤");
+        }
         let tab = GetDlgItem(skin, skin_manager::TAB);
         SendMessageW(tab, TCM_SETCURSEL, 1, 0);
         let header = NMHDR {
@@ -650,7 +666,7 @@ fn native_column_and_skin_workflows_when_requested() {
             GetWindowRect(GetDlgItem(skin, id), &mut rect);
             MapWindowPoints(0, skin, &mut rect as *mut RECT as *mut POINT, 2);
             assert!(
-                rect.left >= 384 && rect.right <= 608 && rect.bottom <= 544,
+                rect.left >= 12 && rect.right <= 608 - 18 && rect.bottom <= 544 - 14,
                 "右侧按钮应保持在缩小后的右栏范围内"
             );
         }

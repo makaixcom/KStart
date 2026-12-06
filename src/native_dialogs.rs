@@ -87,7 +87,7 @@ pub fn native_modal_client_info(modal: &ActiveModal) -> (i32, i32, &'static str)
         ActiveModal::Advanced(_) => (crate::advanced_dialog::WIDTH, crate::advanced_dialog::HEIGHT, "高级设置"),
         ActiveModal::RecentSettings => (375, 180, "设置最近使用按钮"),
         ActiveModal::About => (522, 405, "关于快速启动"),
-        ActiveModal::SkinManager => (760, 680, "皮肤管理器"),
+        ActiveModal::SkinManager => (600, 500, "皮肤管理器"),
         ActiveModal::CategoryManager { .. } => (410, 438, "类别管理"),
         ActiveModal::ColumnSort { .. } => (350, 320, "栏目排序"),
         ActiveModal::Search(_) => (crate::search_dialog::WIDTH, crate::search_dialog::HEIGHT, "搜索"),
@@ -147,7 +147,8 @@ pub(crate) unsafe fn create_classic_ctrl(
     if ctrl != 0 && cls.eq_ignore_ascii_case("EDIT") {
         windows_sys::Win32::UI::Shell::SetWindowSubclass(ctrl, Some(edit_proc), 0x4b5345, 0);
     }
-    if ["EDIT", "LISTBOX", "SysListView32"].iter().any(|class| cls.eq_ignore_ascii_case(class)) {
+    if ![ID_SKIN_LIST, ID_SKIN_AUTHOR_EDIT].contains(&id)
+        && ["EDIT", "LISTBOX", "SysListView32"].iter().any(|class| cls.eq_ignore_ascii_case(class)) {
         crate::dialog_scrollbars::install(ctrl);
     }
     if ctrl != 0 && cls.eq_ignore_ascii_case("COMBOBOX") {

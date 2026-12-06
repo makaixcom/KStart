@@ -29,6 +29,7 @@ pub struct Draft {
     pub icon_source: String,
 }
 struct State {
+    initial: Option<Draft>,
     result: Option<Draft>,
     icon: Option<RgbaSurface>,
     fallback: Option<RgbaSurface>,
@@ -42,6 +43,11 @@ struct State {
 }
 
 pub unsafe fn show(owner: HWND, base: PathBuf) -> Option<Draft> {
+    show_with_initial(owner, base, None)
+}
+
+/// 修改链接时保留现有网址、名称和图标，确认后才返回新的草稿。
+pub unsafe fn show_with_initial(owner: HWND, base: PathBuf, initial: Option<Draft>) -> Option<Draft> {
     let (send, receive) = mpsc::channel::<(u64, String)>();
     let (results, receiver) = mpsc::channel();
     std::thread::spawn(move || {
@@ -56,7 +62,9 @@ pub unsafe fn show(owner: HWND, base: PathBuf) -> Option<Draft> {
         }
     });
     let fallback = RgbaSurface::load_file(&base.join("icons/url.ico"));
+    let editing = initial.is_some();
     let state = RefCell::new(State {
+        initial,
         result: None,
         icon: fallback.clone(),
         fallback,
@@ -82,7 +90,7 @@ pub unsafe fn show(owner: HWND, base: PathBuf) -> Option<Draft> {
         0,
         0,
     ];
-    template.extend(to_wide("添加超链接"));
+    template.extend(to_wide(if editing { "修改超链接" } else { "添加超链接" }));
     let result = DialogBoxIndirectParamW(
         GetModuleHandleW(ptr::null()),
         template.as_ptr().cast(),
@@ -182,6 +190,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     if msg == WM_INITDIALOG {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
         populate(hwnd);
+        if let Some(cell) = proc_state(hwnd) {
+            if let Ok(mut state) = cell.try_borrow_mut() {
+                if let Some(initial) = state.initial.take() {
+                    state.name_manual = !initial.name.trim().is_empty();
+                    state.icon_manual = true;
+                    state.icon = initial.icon.or_else(|| state.fallback.clone());
+                    state.icon_source = initial.icon_source;
+                    // 初始化期间的 EN_CHANGE 无法取得状态借用，不会触发联网或覆盖原值。
+                    set_ctrl_text(hwnd, URL, &initial.url);
+                    set_ctrl_text(hwnd, NAME, &initial.name);
+                    EnableWindow(GetDlgItem(hwnd, IDOK), web_metadata::normalize(&initial.url).is_some() as i32);
+                }
+            }
+        }
         #[cfg(test)]
         crate::dialog_tests::arm(hwnd);
         return 0;
