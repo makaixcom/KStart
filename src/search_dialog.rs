@@ -33,6 +33,54 @@ const ID_ALL: i32 = 1508;
 const SS_CENTER: u32 = 1;
 const ROW_HEIGHT: usize = 40;
 
+const WINDOW_ICON: &str = "KStartSearchWindowIcon";
+
+/// 复用栏目搜索的放大镜；图标由窗口持有，销毁时统一释放。
+pub unsafe fn install_window_icon(hwnd: HWND, source: &crate::skin_assets::RgbaSurface) {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let size = GetSystemMetrics(SM_CXICON).max(16);
+    let surface = source.resize_to(size as u32, size as u32);
+    let mut info: BITMAPINFO = std::mem::zeroed();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32,
+        biCompression: BI_RGB, ..std::mem::zeroed()
+    };
+    let mut bits = ptr::null_mut();
+    let color = CreateDIBSection(0, &info, DIB_RGB_COLORS, &mut bits, 0, 0);
+    if color == 0 { return; }
+    let mask_bits = vec![0u8; (((size + 15) / 16) * 2 * size) as usize];
+    let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr().cast());
+    if mask == 0 { DeleteObject(color); return; }
+    let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize);
+    for (output, &[r, g, b, a]) in pixels.chunks_exact_mut(4).zip(surface.pixels()) {
+        output.copy_from_slice(&[
+            (u16::from(b) * u16::from(a) / 255) as u8,
+            (u16::from(g) * u16::from(a) / 255) as u8,
+            (u16::from(r) * u16::from(a) / 255) as u8, a,
+        ]);
+    }
+    let icon = CreateIconIndirect(&ICONINFO {
+        fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color,
+    });
+    DeleteObject(mask);
+    DeleteObject(color);
+    if icon == 0 { return; }
+    if SetPropW(hwnd, to_wide(WINDOW_ICON).as_ptr(), icon) == 0 {
+        DestroyIcon(icon);
+        return;
+    }
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, icon);
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon);
+}
+
+pub unsafe fn release_window_icon(hwnd: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let icon = RemovePropW(hwnd, to_wide(WINDOW_ICON).as_ptr());
+    if icon != 0 { DestroyIcon(icon); }
+}
+
 pub unsafe fn populate(hwnd: HWND, font: HFONT, query: &str) {
     create_ctrl(hwnd, font, "STATIC", "关键字：", 0, 0, 14, 19, 52, 18, -1);
     create_ctrl(

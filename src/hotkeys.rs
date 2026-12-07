@@ -61,7 +61,7 @@ impl Binding {
         }
         let kind = TargetKind::infer(std::path::Path::new(""), value);
         let remark = match value {
-            "/AH/" => "激活/隐藏音速启动",
+            "/AH/" => "激活/隐藏快速启动",
             "/Search/" => "打开搜索窗口",
             _ => "",
         };
@@ -275,14 +275,17 @@ pub unsafe fn dispatch(hwnd: HWND, id: i32, reported: Key) {
     let action = APP_STATE.with(|cell| {
         let guard = cell.try_borrow().ok()?;
         let app = guard.as_ref()?;
-        if !app.user_cfg.enable_hotkey || app.user_cfg.startup_lock
-            || (app.modal_hwnd != 0 && !matches!(app.modal, crate::renderer::ActiveModal::Search(_))) {
+        if !app.user_cfg.enable_hotkey || app.user_cfg.startup_lock {
             return None;
         }
         app.hotkey_cfg
             .bindings
             .iter()
             .find(|(name, binding)| binding.enabled && Key::parse(name) == Some(reported))
+            .filter(|(_, binding)| app.modal_hwnd == 0
+                || matches!(app.modal, crate::renderer::ActiveModal::Search(_))
+                || matches!(&binding.action, Action::Target { kind: TargetKind::Launcher, target, .. }
+                    if target == "/Search/"))
             .map(|(_, binding)| {
                 (
                     binding.action.clone(),
@@ -549,7 +552,8 @@ mod search_window_tests {
     fn search_hotkey_preserves_main_visibility_when_requested() {
         let Some(base) = std::env::var_os("KSTART_SEARCH_HOTKEY_UI_BASE") else { return; };
         unsafe {
-            use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::Controls::*, UI::WindowsAndMessaging::*};
+            use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::GetWindowRgn,
+                System::LibraryLoader::GetModuleHandleW, UI::Controls::*, UI::WindowsAndMessaging::*};
             InitCommonControlsEx(&INITCOMMONCONTROLSEX {
                 dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
                 dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES,
@@ -569,6 +573,9 @@ mod search_window_tests {
             let modal_class=crate::to_wide(crate::MODAL_CLASS_NAME);
             RegisterClassW(&WNDCLASSW { lpfnWndProc:Some(crate::modal_wnd_proc),hInstance:instance,
                 lpszClassName:modal_class.as_ptr(),..std::mem::zeroed() });
+            let native_class=crate::to_wide(crate::NATIVE_MODAL_CLASS_NAME);
+            RegisterClassW(&WNDCLASSW { lpfnWndProc:Some(crate::native_modal_wnd_proc),hInstance:instance,
+                lpszClassName:native_class.as_ptr(),..std::mem::zeroed() });
             let main=CreateWindowExW(0,class.as_ptr(),class.as_ptr(),WS_OVERLAPPEDWINDOW,
                 40,40,440,700,0,0,instance,std::ptr::null());
             assert_ne!(main,0);
@@ -585,6 +592,59 @@ mod search_window_tests {
                 assert_eq!((IsWindowVisible(main),IsIconic(main)),before,"搜索不能改变主窗口显隐状态");
                 crate::dialog_tests::assert_paint_settles(dialog,"hotkey-search");
                 if state==SW_SHOWNORMAL {
+                    // 搜索期间鼠标停在主界面内；关闭后不应被当成刚移入而抢焦点。
+                    APP_STATE.with(|cell|cell.try_borrow_mut().unwrap().as_mut().unwrap()
+                        .user_cfg.advanced.set(crate::Setting::FocusOnHover,"1".into()));
+                    SetCursorPos(60,100);
+                    crate::advanced_window::tick(main);
+                    let target=CreateWindowExW(0,class.as_ptr(),class.as_ptr(),WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+                        800,40,200,200,0,0,instance,std::ptr::null());
+                    SetForegroundWindow(target);
+                    crate::close_search_for_launch(main);
+                    let foreground=GetForegroundWindow();
+                    crate::advanced_window::tick(main);
+                    assert_eq!(GetForegroundWindow(),foreground,"关闭搜索不能因陈旧悬停状态激活主窗口");
+                    DestroyWindow(target);
+                    dispatch(main,1,search);
+                    let dialog=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+                    SetForegroundWindow(dialog);
+                    crate::close_search_for_launch(main);
+                    assert_ne!(GetForegroundWindow(),main,"销毁前台搜索时不能激活主窗口");
+                    assert_ne!(IsWindowEnabled(main),0,"主窗口必须恢复可交互");
+                    dispatch(main,1,search);
+                }
+                let dialog=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+                let query = GetDlgItem(dialog, crate::search_dialog::ID_QUERY);
+                let keyword=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap()
+                    .categories.iter().flat_map(|c|&c.groups).flat_map(|g|&g.items).next().unwrap().name.clone());
+                crate::native_dialogs::set_ctrl_text(dialog, crate::search_dialog::ID_QUERY, &keyword);
+                crate::search_dialog::set_scope(dialog,crate::search::SearchScope::All);
+                crate::refresh_search_dialog(dialog);
+                let results=GetDlgItem(dialog,crate::search_dialog::ID_RESULTS);
+                let count=SendMessageW(results,LB_GETCOUNT,0,0);
+                assert!(count>0,"必须用实际匹配结果检查保留状态");
+                let selected=SendMessageW(results,LB_GETCURSEL,0,0);
+                for window_state in [SW_SHOWNORMAL, SW_MINIMIZE, SW_SHOWMAXIMIZED] {
+                    ShowWindow(dialog, window_state);
+                    dispatch(main,1,search);
+                    let current=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+                    assert_eq!(current,dialog,"重复搜索快捷键必须复用原窗口");
+                    assert_eq!(IsIconic(dialog),0);
+                    assert_eq!(IsZoomed(dialog)!=0,window_state==SW_SHOWMAXIMIZED,"复用应保留最大化状态");
+                    assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus(),query);
+                    assert_eq!(crate::native_dialogs::get_ctrl_text(dialog,crate::search_dialog::ID_QUERY),keyword);
+                    assert_eq!(SendMessageW(results,LB_GETCOUNT,0,0),count);
+                    assert_eq!(SendMessageW(results,LB_GETCURSEL,0,0),selected);
+                }
+                crate::show_centered_modal(crate::renderer::ActiveModal::About);
+                let about=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+                dispatch(main,1,search);
+                assert_eq!(APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd),dialog);
+                assert_ne!(IsWindow(about),0,"唤回搜索不能关闭其他独立窗口");
+                crate::activate_modal_window(about);
+                crate::close_modal_window();
+                crate::activate_modal_window(dialog);
+                if state==SW_SHOWNORMAL {
                     SetForegroundWindow(dialog);
                     dispatch(main,2,hide);
                     assert!(IsWindowVisible(main)==0 || IsIconic(main)!=0,"搜索打开时主窗口隐藏快捷键仍应生效");
@@ -593,6 +653,115 @@ mod search_window_tests {
                 crate::close_modal_window();
             }
             REGISTERED.with_borrow_mut(|keys|keys.clear());
+            DestroyWindow(main);
+            // 使用真实主窗口过程验证搜索共存时的贴边裁剪和连续鼠标展开。
+            let class=crate::to_wide("KStartSearchDockRegression");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc:Some(crate::main_wnd_proc),hInstance:instance,
+                lpszClassName:class.as_ptr(),..std::mem::zeroed() });
+            let (width,height)=APP_STATE.with(|cell| {
+                let mut guard=cell.try_borrow_mut().unwrap();
+                let app=guard.as_mut().unwrap();
+                app.advanced_window=crate::advanced_window::Runtime::default();
+                app.user_cfg.advanced=crate::advanced::AdvancedSettings::default();
+                app.user_cfg.advanced.set(crate::Setting::AutoHide,"1".into());
+                app.user_cfg.advanced.set(crate::Setting::HideDelay,"0".into());
+                app.user_cfg.advanced.set(crate::Setting::ShowDelay,"0".into());
+                app.user_cfg.advanced.set(crate::Setting::FocusOnHover,"0".into());
+                (app.user_cfg.window_width,app.user_cfg.window_height)
+            });
+            let mut work:RECT=std::mem::zeroed();
+            SystemParametersInfoW(SPI_GETWORKAREA,0,&mut work as *mut _ as *mut _,0);
+            let main=CreateWindowExW(0,class.as_ptr(),class.as_ptr(),WS_POPUP|WS_VISIBLE,
+                work.left,work.top+30,width,height,0,0,instance,std::ptr::null());
+            APP_STATE.with(|cell|cell.try_borrow_mut().unwrap().as_mut().unwrap().main_hwnd=main);
+            crate::show_centered_modal(crate::renderer::ActiveModal::Search(crate::SearchDialogState::new(String::new())));
+            let dialog=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+            let shots=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().base_dir.join("search-shots"));
+            std::fs::create_dir_all(&shots).unwrap();
+            for cycle in 0..3 {
+                crate::advanced_window::tick_at(main,windows_sys::Win32::Foundation::POINT { x:work.left+20,y:work.top+80 });
+                crate::advanced_window::tick_at(main,windows_sys::Win32::Foundation::POINT { x:work.right-10,y:work.bottom-10 });
+                let region=windows_sys::Win32::Graphics::Gdi::CreateRectRgn(0,0,0,0);
+                let mut bounds:RECT=std::mem::zeroed();
+                GetWindowRgn(main,region);
+                windows_sys::Win32::Graphics::Gdi::GetRgnBox(region,&mut bounds);
+                assert!(bounds.right-bounds.left<=3,"搜索期间主窗口应正常贴边收起：实际区域宽 {}，周期 {}",bounds.right-bounds.left,cycle);
+                crate::advanced_window::tick_at(main,windows_sys::Win32::Foundation::POINT { x:work.left+1,y:work.top+80 });
+                GetWindowRgn(main,region);
+                windows_sys::Win32::Graphics::Gdi::GetRgnBox(region,&mut bounds);
+                windows_sys::Win32::Graphics::Gdi::DeleteObject(region);
+                assert!(bounds.right-bounds.left>3,"搜索期间鼠标移入边缘必须展开主窗口");
+                crate::dialog_tests::assert_paint_settles(main,"搜索共存贴边展开");
+                assert_ne!(IsWindowVisible(dialog),0);
+                if cycle==2 {
+                    crate::dialog_tests::capture(main,&shots.join("main-expanded.png"));
+                    crate::dialog_tests::capture(dialog,&shots.join("search.png"));
+                    crate::dialog_tests::capture_full(dialog,&shots.join("search-title-icon.png"));
+                }
+            }
+            // 从真实搜索结果启动隔离的测试软件，并核对最终前台窗口。
+            let target_script=shots.join("launch-target.ps1");
+            std::fs::write(&target_script,r#"
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'KStartSearchLaunchRegression'
+$form.Width = 320
+$form.Height = 180
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 10000
+$timer.Add_Tick({ $form.Close() })
+$timer.Start()
+$form.Add_Shown({ $form.Activate() })
+[void]$form.ShowDialog()
+$timer.Dispose()
+$form.Dispose()
+"#).unwrap();
+            let keyword=APP_STATE.with(|cell| {
+                let mut guard=cell.try_borrow_mut().unwrap();
+                let app=guard.as_mut().unwrap();
+                app.user_cfg.startup_lock=false;
+                app.user_cfg.advanced.set(crate::Setting::AfterLaunch,"0".into());
+                let item=app.categories.iter_mut().flat_map(|c|&mut c.groups)
+                    .flat_map(|g|&mut g.items).next().unwrap();
+                item.target_kind=TargetKind::File;
+                item.target_path=std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                    .join("System32/WindowsPowerShell/v1.0/powershell.exe").to_string_lossy().into_owned();
+                item.args=format!("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\"",target_script.display());
+                item.minimize_on_run=false;
+                item.name.clone()
+            });
+            crate::native_dialogs::set_ctrl_text(dialog,crate::search_dialog::ID_QUERY,&keyword);
+            crate::search_dialog::set_scope(dialog,crate::search::SearchScope::All);
+            crate::refresh_search_dialog(dialog);
+            // 后台启动的测试进程不会像真实快捷键那样获得前台权限，先建立验收前提。
+            let current_thread=windows_sys::Win32::System::Threading::GetCurrentThreadId();
+            let foreground_thread=GetWindowThreadProcessId(GetForegroundWindow(),std::ptr::null_mut());
+            let attached=foreground_thread!=0 && foreground_thread!=current_thread
+                && windows_sys::Win32::System::Threading::AttachThreadInput(current_thread,foreground_thread,1)!=0;
+            SetForegroundWindow(dialog);
+            if attached { windows_sys::Win32::System::Threading::AttachThreadInput(current_thread,foreground_thread,0); }
+            assert_eq!(GetForegroundWindow(),dialog,"启动验收前搜索窗口必须已在前台");
+            crate::open_search_result(dialog);
+            assert_eq!(IsWindow(dialog),0,"执行结果后关闭搜索");
+            assert_ne!(GetForegroundWindow(),main,"启动软件时主窗口不能抢到前台");
+            let deadline=std::time::Instant::now()+std::time::Duration::from_secs(8);
+            let title=crate::to_wide("KStartSearchLaunchRegression");
+            let mut target=0;
+            while std::time::Instant::now()<deadline {
+                target=FindWindowW(std::ptr::null(),title.as_ptr());
+                if target!=0 && GetForegroundWindow()==target { break; }
+                let mut message:MSG=std::mem::zeroed();
+                while PeekMessageW(&mut message,0,0,0,PM_REMOVE)!=0 {
+                    TranslateMessage(&message); DispatchMessageW(&message);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let focused=target!=0 && GetForegroundWindow()==target;
+            let visible=target!=0 && IsWindowVisible(target)!=0;
+            if target!=0 { SendMessageW(target,WM_CLOSE,0,0); }
+            assert!(target!=0,"通过搜索启动的测试软件应创建窗口");
+            assert!(focused,"通过搜索启动的软件应获得前台焦点（测试窗口可见：{visible}）");
+            crate::advanced_window::remove_tray(main);
             DestroyWindow(main);
             APP_STATE.with(|cell|*cell.try_borrow_mut().unwrap()=None);
         }

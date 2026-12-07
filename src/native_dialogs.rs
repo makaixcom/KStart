@@ -501,7 +501,7 @@ pub unsafe fn populate_native_dialog(hwnd: HWND, hfont: HFONT, app: &AppState) {
                 hwnd,
                 hfont,
                 "BUTTON",
-                "运行后最小化音速启动",
+                "运行后最小化快速启动",
                 0,
                 WS_TABSTOP | (BS_AUTOCHECKBOX as u32),
                 68,

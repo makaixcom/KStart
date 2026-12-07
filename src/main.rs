@@ -704,7 +704,7 @@ fn show_centered_modal(modal: ActiveModal) {
     let existing = APP_STATE.with(|cell| {
         let guard = cell.try_borrow().ok()?;
         let app = guard.as_ref()?;
-        if matches!(modal, ActiveModal::EditShortcut(_) | ActiveModal::Search(_)) { return None; }
+        if matches!(modal, ActiveModal::EditShortcut(_)) { return None; }
         let same = |other: &ActiveModal| std::mem::discriminant(other) == std::mem::discriminant(&modal);
         if app.modal_hwnd != 0 && (same(&app.modal)
             || matches!(modal, ActiveModal::RecentSettings) && app.recent_settings_hwnd != 0) {
@@ -715,7 +715,14 @@ fn show_centered_modal(modal: ActiveModal) {
     });
     if let Some(hwnd) = existing {
         activate_modal_window(hwnd);
-        unsafe { ShowWindow(hwnd, SW_SHOWNORMAL); SetForegroundWindow(hwnd); }
+        unsafe {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, IsIconic};
+            ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+            SetForegroundWindow(hwnd);
+            if matches!(modal, ActiveModal::Search(_)) {
+                SetFocus(GetDlgItem(hwnd, search_dialog::ID_QUERY));
+            }
+        }
         return;
     }
     let use_native = is_native_modal(&modal);
@@ -846,6 +853,7 @@ fn show_centered_modal(modal: ActiveModal) {
             SetForegroundWindow(hwnd);
             if is_search {
                 refresh_search_dialog(hwnd);
+                SetFocus(GetDlgItem(hwnd, search_dialog::ID_QUERY));
             }
             InvalidateRect(hwnd, ptr::null(), 0);
         }
@@ -1411,11 +1419,21 @@ unsafe fn open_search_result(hwnd: HWND) {
         Some((app.main_hwnd, item.clone()))
     });
     if let Some((owner, item)) = result {
-        close_modal_window();
+        close_search_for_launch(owner);
         launch_shortcut(&item, owner);
     } else {
         refresh_search_dialog(hwnd);
     }
+}
+
+/// 销毁前台搜索窗口时，不让系统把主窗口选为下一个激活窗口。
+unsafe fn close_search_for_launch(owner: HWND) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+    advanced_window::sync_hover_position(owner);
+    let enabled = owner != 0 && IsWindowEnabled(owner) != 0;
+    if enabled { EnableWindow(owner, 0); }
+    close_modal_window();
+    if enabled { EnableWindow(owner, 1); }
 }
 
 /// 在 IsDialogMessage 处理默认按钮前，为关键词和结果列表分派回车。
@@ -3821,6 +3839,9 @@ unsafe extern "system" fn native_modal_wnd_proc(
             if let Some((query, scope)) = search_query {
                 search_dialog::populate(hwnd, hfont, &query);
                 search_dialog::set_scope(hwnd, scope);
+                let icon = APP_STATE.with(|cell| cell.try_borrow().ok()
+                    .and_then(|guard| guard.as_ref().map(|app| app.builtin_icons.group_search.clone())));
+                if let Some(icon) = icon { search_dialog::install_window_icon(hwnd, &icon); }
                 return 0;
             }
             APP_STATE.with(|cell| {
@@ -3837,6 +3858,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
         }
 
         WM_DESTROY => {
+            search_dialog::release_window_icon(hwnd);
             let hfont = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as HFONT;
             if hfont != 0 {
                 DeleteObject(hfont as _);

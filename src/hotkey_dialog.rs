@@ -51,7 +51,7 @@ const FILTERS: &[&str] = &[
     "文件夹",
     "系统功能",
     "浏览器链接",
-    "音速启动",
+    "快速启动",
     "文本",
     "无效",
 ];
@@ -893,7 +893,7 @@ const TABS: &[&str] = &[
     "音量控制",
     "控制面板",
     "拨号",
-    "音速启动",
+    "快速启动",
 ];
 const SYSTEM_GROUPS: &[&[(&str, &str, &str)]] = &[
     &[
@@ -941,10 +941,10 @@ const SYSTEM_GROUPS: &[&[(&str, &str, &str)]] = &[
         ("拨号连接", "rasphone.exe", ""),
     ],
     &[
-        ("激活音速启动", "kstart:app-show", ""),
-        ("隐藏音速启动", "kstart:app-hide", ""),
-        ("激活/隐藏音速启动", "/AH/", ""),
-        ("退出音速启动", "kstart:app-exit", ""),
+        ("激活快速启动", "kstart:app-show", ""),
+        ("隐藏快速启动", "kstart:app-hide", ""),
+        ("激活/隐藏快速启动", "/AH/", ""),
+        ("退出快速启动", "kstart:app-exit", ""),
         ("打开高级设置", "kstart:app-advanced", ""),
         ("打开热键管理", "kstart:app-hotkeys", ""),
         ("打开搜索窗口", "/Search/", ""),

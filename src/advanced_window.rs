@@ -678,6 +678,13 @@ unsafe fn mouse_buttons() -> u8 {
 }
 
 pub unsafe fn tick(hwnd: HWND) {
+    let mut cursor = POINT { x: 0, y: 0 };
+    if GetCursorPos(&mut cursor) == 0 { return; }
+    tick_at(hwnd, cursor);
+}
+
+/// 把鼠标采样与窗口更新分开，允许回归在真实窗口上重放连续移入、移出。
+pub(crate) unsafe fn tick_at(hwnd: HWND, cursor: POINT) {
     let stretch = APP_STATE.with(|cell| {
         let Ok(mut guard) = cell.try_borrow_mut() else { return false; };
         let Some(app) = guard.as_mut() else { return false; };
@@ -691,8 +698,7 @@ pub unsafe fn tick(hwnd: HWND) {
     });
     if dirty { sync_list_visibility(hwnd); }
     let mut rect: RECT = mem::zeroed();
-    let mut cursor = POINT { x: 0, y: 0 };
-    if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut cursor) == 0 {
+    if GetWindowRect(hwnd, &mut rect) == 0 {
         return;
     }
     let Some(work) = working_area(&rect) else {
@@ -736,7 +742,10 @@ pub unsafe fn tick(hwnd: HWND) {
     let action = APP_STATE.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
         let app = guard.as_mut()?;
-        if app.modal_hwnd != 0 || app.popup_menu != crate::renderer::ActivePopupMenu::None {
+        // 搜索是独立非模态窗口，不能暂停主窗口贴边计时及鼠标进出状态更新。
+        // 否则关闭搜索时会把停留的鼠标误判为刚移入，并触发悬停抢焦点。
+        if (app.modal_hwnd != 0 && !matches!(app.modal, crate::renderer::ActiveModal::Search(_)))
+            || app.popup_menu != crate::renderer::ActivePopupMenu::None {
             return None;
         }
         let state = &mut app.advanced_window;
@@ -942,4 +951,18 @@ pub unsafe fn tick(hwnd: HWND) {
     }
     crate::tooltip::sync(hwnd);
     update_tray(hwnd);
+}
+
+/// 搜索启动前记录鼠标所在区域，避免短时间开关搜索也产生一次虚假的移入。
+pub unsafe fn sync_hover_position(hwnd: HWND) {
+    let mut rect: RECT = mem::zeroed();
+    let mut cursor: POINT = mem::zeroed();
+    if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut cursor) == 0 { return; }
+    APP_STATE.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else { return; };
+        if let Some(app) = guard.as_mut() {
+            app.advanced_window.inside = cursor.x >= rect.left && cursor.x < rect.right
+                && cursor.y >= rect.top && cursor.y < rect.bottom;
+        }
+    });
 }

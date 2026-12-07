@@ -43,3 +43,13 @@ cargo run --offline -- --dump-screenshot $kstartShot
    - **搜索**：检查输入时主列表保持原样、回车出现结果、首项选中、方向键切换和回车执行。用隔离数据中的测试快捷方式验证执行。
    - **数据提交**：检查确认、取消和运行期持久化，仅比较测试目录中的前后数据。
 4. 用 `try/finally` 清理本次启动的测试进程，通过保存的 PID 或进程对象确认退出。保留用户原有的 KStart 进程。
+
+### 搜索窗口与主窗口共存回归
+
+设置 `KSTART_SEARCH_HOTKEY_UI_BASE` 为包含 `skin/`、`assets/`、`user/` 的隔离目录，运行：
+
+```powershell
+cargo test --offline search_hotkey_preserves_main_visibility_when_requested -- --nocapture --test-threads=1
+```
+
+此回归会实际创建窗口并运行消息循环：检查隐藏、最小化及正常主窗口下打开搜索；重复快捷键复用搜索，保留关键词、结果、选中项和最大化状态；切换关于窗口再唤回搜索；关闭搜索不误触发悬停激活；重放三轮鼠标坐标，检查贴边区域收起和展开并导出 `search-shots/` 画面；通过结果启动一个会自动关闭的隔离测试软件，检查前台焦点。贴边使用坐标重放，不能据此宣称已验证物理鼠标持续操作或快捷键真实按键体验。

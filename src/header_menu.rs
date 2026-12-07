@@ -718,7 +718,7 @@ unsafe fn confirm_transfer(hwnd: HWND) -> isize {
     let accepted = MessageBoxW(
         hwnd,
         to_wide(&text).as_ptr(),
-        to_wide("音速启动").as_ptr(),
+        to_wide("快速启动").as_ptr(),
         MB_OKCANCEL | MB_ICONINFORMATION,
     ) == IDOK;
     let prompt = &mut *(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Prompt);
@@ -931,7 +931,7 @@ mod tests {
             let mut text = [0u16; 64];
             let len = GetWindowTextW(hwnd, text.as_mut_ptr(), 64);
             let title = String::from_utf16_lossy(&text[..len.max(0) as usize]);
-            if title == "音速启动" {
+            if title == "快速启动" {
                 *(lp as *mut HWND) = hwnd;
                 return 0;
             }

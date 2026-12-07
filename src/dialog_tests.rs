@@ -379,6 +379,9 @@ pub(crate) fn queue(step: impl FnOnce(HWND) + 'static) {
 pub(crate) unsafe fn capture(hwnd: HWND, path: &Path) {
     capture_window(hwnd, path, true);
 }
+pub(crate) unsafe fn capture_full(hwnd: HWND, path: &Path) {
+    capture_window(hwnd, path, false);
+}
 unsafe fn capture_window(hwnd: HWND, path: &Path, client_only: bool) {
     let mut rect: RECT = std::mem::zeroed();
     if client_only { GetClientRect(hwnd, &mut rect); }
