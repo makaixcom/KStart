@@ -600,7 +600,7 @@ mod search_window_tests {
                     let target=CreateWindowExW(0,class.as_ptr(),class.as_ptr(),WS_OVERLAPPEDWINDOW|WS_VISIBLE,
                         800,40,200,200,0,0,instance,std::ptr::null());
                     SetForegroundWindow(target);
-                    crate::close_search_for_launch(main);
+                    crate::close_modal_window();
                     let foreground=GetForegroundWindow();
                     crate::advanced_window::tick(main);
                     assert_eq!(GetForegroundWindow(),foreground,"关闭搜索不能因陈旧悬停状态激活主窗口");
@@ -608,7 +608,7 @@ mod search_window_tests {
                     dispatch(main,1,search);
                     let dialog=APP_STATE.with(|cell|cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
                     SetForegroundWindow(dialog);
-                    crate::close_search_for_launch(main);
+                    crate::close_modal_window();
                     assert_ne!(GetForegroundWindow(),main,"销毁前台搜索时不能激活主窗口");
                     assert_ne!(IsWindowEnabled(main),0,"主窗口必须恢复可交互");
                     dispatch(main,1,search);

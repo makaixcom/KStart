@@ -137,7 +137,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
     IDCANCEL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
     IDOK, LBN_DBLCLK, LBN_SELCHANGE, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, SIZE_MINIMIZED,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
     SW_SHOW, SW_SHOWNORMAL, WINDOWPOS, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_HOTKEY,
     WM_ACTIVATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCACTIVATE,
@@ -966,7 +966,14 @@ fn close_modal_window() {
     }
     if target_hwnd != 0 {
         unsafe {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
+            // 销毁前台管理窗口时，系统会尝试激活其所属主窗口。
+            // 临时排除主窗口，并同步鼠标位置，避免自动展开或下一轮悬停抢焦点。
+            advanced_window::sync_hover_position(main_hwnd);
+            let main_enabled = main_hwnd != 0 && IsWindowEnabled(main_hwnd) != 0;
+            if main_enabled { EnableWindow(main_hwnd, 0); }
             DestroyWindow(target_hwnd);
+            if main_enabled { EnableWindow(main_hwnd, 1); }
         }
     }
     if parent_hwnd != 0 {
@@ -1419,21 +1426,11 @@ unsafe fn open_search_result(hwnd: HWND) {
         Some((app.main_hwnd, item.clone()))
     });
     if let Some((owner, item)) = result {
-        close_search_for_launch(owner);
+        close_modal_window();
         launch_shortcut(&item, owner);
     } else {
         refresh_search_dialog(hwnd);
     }
-}
-
-/// 销毁前台搜索窗口时，不让系统把主窗口选为下一个激活窗口。
-unsafe fn close_search_for_launch(owner: HWND) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
-    advanced_window::sync_hover_position(owner);
-    let enabled = owner != 0 && IsWindowEnabled(owner) != 0;
-    if enabled { EnableWindow(owner, 0); }
-    close_modal_window();
-    if enabled { EnableWindow(owner, 1); }
 }
 
 /// 在 IsDialogMessage 处理默认按钮前，为关键词和结果列表分派回车。
@@ -1551,6 +1548,7 @@ enum DeferredDialogRequest {
     HeaderColumn(usize, usize, crate::header_menu::ColumnAction),
     HeaderCategory(usize, crate::header_menu::CategoryAction),
     CategoryPickIcon(usize),
+    CategoryRename(usize),
     CategoryAddIcon(usize),
     CategoryManageIcons,
 }
@@ -3467,16 +3465,8 @@ unsafe extern "system" fn modal_wnd_proc(
                                 }
                             }
                             HitTarget::CatMgrBtnRename => {
-                                if let ActiveModal::CategoryManager {
-                                    selected_idx,
-                                    renaming,
-                                    rename_buf,
-                                } = &mut app.modal
-                                {
-                                    if let Some(cat) = app.categories.get(*selected_idx) {
-                                        *rename_buf = cat.name.clone();
-                                        *renaming = true;
-                                    }
+                                if let ActiveModal::CategoryManager { selected_idx, .. } = &app.modal {
+                                    deferred_req = DeferredDialogRequest::CategoryRename(*selected_idx);
                                 }
                             }
                             HitTarget::CatMgrBtnEncrypt => {
@@ -3649,6 +3639,7 @@ unsafe extern "system" fn modal_wnd_proc(
 
             // 在 RefCell 借用释放后安全弹出原生选择框 / 提示框
             match deferred_req {
+                DeferredDialogRequest::CategoryRename(index) => category_dialog::rename(hwnd, index),
                 DeferredDialogRequest::EditPickColor => pick_shortcut_color(hwnd),
                 DeferredDialogRequest::EditPickFile => {
                     if let Some(picked) =
@@ -4120,10 +4111,6 @@ unsafe extern "system" fn native_modal_wnd_proc(
                                     {
                                         *selected_idx = sel.min(app.categories.len().saturating_sub(1));
                                         *renaming = false;
-                                        let ed = GetDlgItem(hwnd, native_dialogs::ID_CAT_RENAME_EDIT);
-                                        let ok = GetDlgItem(hwnd, native_dialogs::ID_CAT_RENAME_OK);
-                                        ShowWindow(ed, SW_HIDE);
-                                        ShowWindow(ok, SW_HIDE);
                                         InvalidateRect(hwnd, ptr::null(), 1);
                                     }
                                 } else if ctrl_id == native_dialogs::ID_CAT_BTN_NEW {
@@ -4174,38 +4161,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                                         InvalidateRect(hwnd, ptr::null(), 1);
                                     }
                                 } else if ctrl_id == native_dialogs::ID_CAT_BTN_RENAME {
-                                    if let Some(cat) = app.categories.get(*selected_idx) {
-                                        *renaming = true;
-                                        let ed = GetDlgItem(hwnd, native_dialogs::ID_CAT_RENAME_EDIT);
-                                        let ok = GetDlgItem(hwnd, native_dialogs::ID_CAT_RENAME_OK);
-                                        native_dialogs::set_ctrl_text(
-                                            hwnd,
-                                            native_dialogs::ID_CAT_RENAME_EDIT,
-                                            &cat.name,
-                                        );
-                                        ShowWindow(ed, SW_SHOW);
-                                        ShowWindow(ok, SW_SHOW);
-                                        SetFocus(ed);
-                                    }
-                                } else if ctrl_id == native_dialogs::ID_CAT_RENAME_OK {
-                                    let new_name = native_dialogs::get_ctrl_text(
-                                        hwnd,
-                                        native_dialogs::ID_CAT_RENAME_EDIT,
-                                    );
-                                    if let Some(cat) = app.categories.get_mut(*selected_idx) {
-                                        if !new_name.trim().is_empty() {
-                                            cat.name = new_name.trim().to_string();
-                                            need_persist = true;
-                                        }
-                                    }
-                                    *renaming = false;
-                                    ShowWindow(GetDlgItem(hwnd, native_dialogs::ID_CAT_RENAME_EDIT), SW_HIDE);
-                                    ShowWindow(GetDlgItem(hwnd, native_dialogs::ID_CAT_RENAME_OK), SW_HIDE);
-                                    native_dialogs::refresh_category_listbox(
-                                        lb,
-                                        &app.categories,
-                                        *selected_idx,
-                                    );
+                                    deferred = DeferredDialogRequest::CategoryRename(*selected_idx);
                                 } else if ctrl_id == native_dialogs::ID_CAT_BTN_ENC {
                                     if let Some(cat) = app.categories.get_mut(*selected_idx) {
                                         cat.encrypted = !cat.encrypted;
@@ -4353,6 +4309,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
                     }
                 }
                 DeferredDialogRequest::CategoryPickIcon(index) => category_dialog::pick(hwnd, index),
+                DeferredDialogRequest::CategoryRename(index) => category_dialog::rename(hwnd, index),
                 DeferredDialogRequest::CategoryAddIcon(index) => category_dialog::add(hwnd, index),
                 DeferredDialogRequest::CategoryManageIcons => category_dialog::manage(hwnd),
                 DeferredDialogRequest::EditPickColor => pick_shortcut_color(hwnd),
@@ -4825,13 +4782,14 @@ fn main() {
         popup::sync(hwnd);
         advanced_window::update_tray(hwnd);
         hotkeys::sync(hwnd);
-        APP_STATE.with(|cell| {
-            if let Ok(guard) = cell.try_borrow() {
-                if let Some(app) = guard.as_ref() {
-                    let _ = advanced_runtime::process_options(&app.user_cfg.advanced, &advanced::AdvancedSettings::default());
-                }
-            }
+        let startup_options = APP_STATE.with(|cell| {
+            let guard = cell.try_borrow().ok()?;
+            let app = guard.as_ref()?;
+            Some((app.base_dir.clone(), app.user_cfg.advanced.clone()))
         });
+        if let Some((base, settings)) = startup_options {
+            let _ = advanced_runtime::startup_options(&base, &settings);
+        }
 
         schedule_runtime::startup(hwnd);
         update::startup(hwnd);

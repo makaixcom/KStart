@@ -462,8 +462,6 @@ impl Default for HotkeyConfig {
             bindings: vec![
                 ("Ctrl+Alt+V", "/AH/"),
                 ("Ctrl+`", "/Search/"),
-                ("F1", "sc_8"),
-                ("F2", "sc_12"),
             ]
             .into_iter()
             .map(|(key, target)| (key.into(), crate::hotkeys::Binding::legacy(target)))

@@ -18,8 +18,8 @@ use windows_sys::Win32::System::Memory::{
     SetProcessWorkingSetSizeEx, QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MAX_ENABLE,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE,
-    REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY_CURRENT_USER, KEY_SET_VALUE,
+    REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetProcessWorkingSetSize, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
@@ -238,22 +238,30 @@ unsafe fn edit_fonts(
 }
 
 fn autorun(root: &Path, enable: bool) -> io::Result<()> {
+    autorun_at(root, enable, r"Software\Microsoft\Windows\CurrentVersion\Run")
+}
+
+fn autorun_at(root: &Path, enable: bool, key_path: &str) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     let command = to_wide(&format!(
         "\"{}\" --base-dir \"{}\"",
         exe.display(),
         root.display()
     ));
-    let key = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let key = to_wide(key_path);
     let name = to_wide("KStart");
     let mut handle = 0;
     unsafe {
-        let status = RegOpenKeyExW(
+        let status = RegCreateKeyExW(
             HKEY_CURRENT_USER,
             key.as_ptr(),
             0,
+            ptr::null(),
+            REG_OPTION_NON_VOLATILE,
             KEY_SET_VALUE,
+            ptr::null(),
             &mut handle,
+            ptr::null_mut(),
         );
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status as i32));
@@ -311,6 +319,45 @@ pub fn process_options(settings: &AdvancedSettings, previous: &AdvancedSettings)
         }
     }
     Ok(())
+}
+
+/// 正常启动时同步开机启动项，确保首次默认勾选也实际生效。
+pub fn startup_options(base: &Path, settings: &AdvancedSettings) -> io::Result<()> {
+    let auto_start = autorun(base, settings.enabled(Key::AutoStart));
+    process_options(settings, &AdvancedSettings::default())?;
+    auto_start
+}
+
+#[cfg(test)]
+mod autorun_tests {
+    use super::*;
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyW, RegOpenKeyExW, RegQueryValueExW, KEY_QUERY_VALUE};
+
+    #[test]
+    fn autorun_creates_quoted_command_and_can_be_disabled_in_isolated_key() {
+        let key = format!(r"Software\KStartAutorunTest-{}", std::process::id());
+        let base = std::env::temp_dir().join("KStart 中文目录");
+        autorun_at(&base, true, &key).unwrap();
+        unsafe {
+            let mut handle = 0;
+            assert_eq!(RegOpenKeyExW(HKEY_CURRENT_USER, to_wide(&key).as_ptr(), 0, KEY_QUERY_VALUE, &mut handle), 0);
+            let mut value = [0u16; 2048];
+            let mut length = std::mem::size_of_val(&value) as u32;
+            let mut kind = 0;
+            let status = RegQueryValueExW(handle, to_wide("KStart").as_ptr(), ptr::null(), &mut kind,
+                value.as_mut_ptr().cast(), &mut length);
+            RegCloseKey(handle);
+            autorun_at(&base, false, &key).unwrap();
+            assert_eq!(RegOpenKeyExW(HKEY_CURRENT_USER, to_wide(&key).as_ptr(), 0, KEY_QUERY_VALUE, &mut handle), 0);
+            let removed = RegQueryValueExW(handle, to_wide("KStart").as_ptr(), ptr::null(), ptr::null_mut(),
+                ptr::null_mut(), ptr::null_mut());
+            RegCloseKey(handle);
+            let cleanup = RegDeleteKeyW(HKEY_CURRENT_USER, to_wide(&key).as_ptr());
+            assert_eq!((status, kind, removed, cleanup), (0, REG_SZ, ERROR_FILE_NOT_FOUND, 0));
+            let command = String::from_utf16(&value[..length as usize / 2 - 1]).unwrap();
+            assert_eq!(command, format!("\"{}\" --base-dir \"{}\"", std::env::current_exe().unwrap().display(), base.display()));
+        }
+    }
 }
 
 unsafe fn apply(

@@ -21,6 +21,33 @@
 
 你的分类、快捷方式和设置保存在程序目录下的 `user/` 文件夹。备份或手动升级时，请保留它。程序内也可以通过“关于本软件 → 检查升级”更新。
 
+## 从源码运行与打包
+
+在 Windows 上安装 [Rust](https://www.rust-lang.org/tools/install) 和 Visual Studio Build Tools 的“使用 C++ 的桌面开发”工作负载（包含 MSVC 和 Windows SDK）。以下命令均在项目根目录的 PowerShell 中执行。
+
+运行主程序：
+
+```powershell
+cargo run --locked
+```
+
+编译并运行发行版：
+
+```powershell
+cargo run --locked --release
+```
+
+打包 Windows x64 发行包（先编译全部二进制程序，包含独立升级程序）：
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+cargo build --locked --release --bins --target x86_64-pc-windows-msvc
+$version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches.Groups[1].Value
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows.ps1 -Version $version
+```
+
+脚本从 `Cargo.toml` 读取的版本号用于包名，产物为 `dist/KStart-版本号-windows-x64.zip` 和同名 `.zip.sha256` 校验文件。发行包包含主程序、升级程序及 `skin/`、`assets/`、`icons/` 等公共资源，不包含本地 `user/` 数据；首次运行时会生成默认数据。完整发布流程见 [开发与发布](docs/development.md)。
+
 ## 为什么做这个项目
 
 快速启动是我儿时很喜欢的软件。因为原版长期没有更新，在 Windows 11 上的使用体验也受到影响，所以有了这个项目。

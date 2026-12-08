@@ -44,6 +44,16 @@ cargo run --offline -- --dump-screenshot $kstartShot
    - **数据提交**：检查确认、取消和运行期持久化，仅比较测试目录中的前后数据。
 4. 用 `try/finally` 清理本次启动的测试进程，通过保存的 PID 或进程对象确认退出。保留用户原有的 KStart 进程。
 
+### 类别管理与名称编辑回归
+
+类别管理贴边隐藏与名称编辑回归：设置 `KSTART_CATEGORY_UI_BASE` 为包含 `skin/`、`assets/`、`icons/` 和隔离 `user/` 的测试目录，运行 `cargo test --offline --bin kstart category_manager_docking_and_rename_when_requested -- --nocapture --test-threads=1`。测试在真实窗口中重放三轮贴边移入、移出，检查类别与栏目改名的确定、取消、关闭及持久化，检查类别父窗口恢复、重复入口和关于窗口共存，并导出 `category-shots/` 画面。坐标重放不等同于物理鼠标验收。
+
+### 高级设置关闭与焦点回归
+
+首次启动默认选项回归：设置 `KSTART_DEFAULT_OPTIONS_UI_BASE` 为含公共资源但没有 `user/config.ini` 的隔离目录，运行 `cargo test --offline --bin kstart first_run_advanced_defaults_and_existing_choices_when_requested -- --nocapture --test-threads=1`。检查三项默认勾选、默认关闭按钮隐藏到托盘，以及已有显式关闭设置的重载与画面；输出 `default-options-true.png` 和 `default-options-false.png`。开机启动项写入和删除由 `autorun_creates_quoted_command_and_can_be_disabled_in_isolated_key` 使用独立注册表测试键验证，不修改实际开机启动项；不代表已执行注销或重启验收。
+
+设置 `KSTART_ADVANCED_CLOSE_UI_BASE` 为包含公共资源和隔离 `user/` 的测试目录，运行 `cargo test --offline --bin kstart closing_advanced_does_not_activate_main_when_requested -- --nocapture --test-threads=1`。测试启用悬停激活，检查主窗口展开、贴边收起、隐藏、最小化及预先禁用时，高级设置取消和关闭均不激活主窗口、不保存设置草稿；检查后续鼠标采样、关于窗口共存及子编辑器返回原父窗口，导出 `advanced-close-shots/` 截图。交互使用消息模拟和坐标重放。
+
 ### 搜索窗口与主窗口共存回归
 
 设置 `KSTART_SEARCH_HOTKEY_UI_BASE` 为包含 `skin/`、`assets/`、`user/` 的隔离目录，运行：

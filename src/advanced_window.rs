@@ -742,10 +742,9 @@ pub(crate) unsafe fn tick_at(hwnd: HWND, cursor: POINT) {
     let action = APP_STATE.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
         let app = guard.as_mut()?;
-        // 搜索是独立非模态窗口，不能暂停主窗口贴边计时及鼠标进出状态更新。
-        // 否则关闭搜索时会把停留的鼠标误判为刚移入，并触发悬停抢焦点。
-        if (app.modal_hwnd != 0 && !matches!(app.modal, crate::renderer::ActiveModal::Search(_)))
-            || app.popup_menu != crate::renderer::ActivePopupMenu::None {
+        // 管理窗口与搜索均为独立窗口，不能暂停主窗口贴边计时及鼠标进出状态更新。
+        // 只有主窗口的弹出菜单临时保持面板展开，避免移向菜单时收起。
+        if app.popup_menu != crate::renderer::ActivePopupMenu::None {
             return None;
         }
         let state = &mut app.advanced_window;
@@ -953,7 +952,7 @@ pub(crate) unsafe fn tick_at(hwnd: HWND, cursor: POINT) {
     update_tray(hwnd);
 }
 
-/// 搜索启动前记录鼠标所在区域，避免短时间开关搜索也产生一次虚假的移入。
+/// 关闭独立窗口前记录鼠标所在区域，避免下一轮采样产生虚假的移入和悬停激活。
 pub unsafe fn sync_hover_position(hwnd: HWND) {
     let mut rect: RECT = mem::zeroed();
     let mut cursor: POINT = mem::zeroed();

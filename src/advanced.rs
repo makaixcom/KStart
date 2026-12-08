@@ -122,8 +122,8 @@ pub const PAGES: [&str; 6] = [
 ];
 pub const FIELDS: [&[Field]; 6] = [
     &[
-        check!(AutoStart, "开机启动本程序"),
-        check!(AutoHide, "靠边时自动隐藏"),
+        check!(AutoStart, "开机启动本程序", true),
+        check!(AutoHide, "靠边时自动隐藏", true),
         check!(StartWithoutList, "启动时不显示列表"),
         check!(StretchDocked, "左右靠边时自动拉长"),
         check!(RankByUse, "按使用频率调整次序"),
@@ -141,7 +141,7 @@ pub const FIELDS: [&[Field]; 6] = [
             "显示托盘图标",
             FieldKind::Choice(&["显示", "不显示", "仅最小化时"], 0)
         ),
-        check!(CloseMinimizes, "点击关闭按钮仅最小化"),
+        check!(CloseMinimizes, "点击关闭按钮仅最小化", true),
         check!(TrayClickShowsList, "单击托盘图标激活列表"),
         field!(
             ShowDelay,
@@ -555,7 +555,9 @@ mod tests {
     #[test]
     fn missing_values_and_custom_date_tokens_are_compatible() {
         let empty: AdvancedSettings = serde_json::from_str("{}").unwrap();
-        assert!(!empty.enabled(Key::AutoStart));
+        for key in [Key::AutoStart, Key::AutoHide, Key::CloseMinimizes] {
+            assert!(empty.enabled(key));
+        }
         assert!(empty.enabled(Key::Horizontal));
         assert_eq!(empty.number(Key::TrayVisibility), 0);
         let mut clicks = AdvancedSettings::default();

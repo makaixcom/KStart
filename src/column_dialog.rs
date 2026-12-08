@@ -175,9 +175,7 @@ pub unsafe fn open(owner: HWND, category: usize, group: usize, action: Action) {
             }
         }
         Action::Rename => {
-            if let Some(Dialog::Rename(title)) =
-                show(owner, "修改标题", (324, 112), Dialog::Rename(title))
-            {
+            if let Some(title) = rename(owner, "修改标题", title) {
                 mutate(&column, |group| group.title = title);
             }
         }
@@ -199,6 +197,14 @@ pub unsafe fn open(owner: HWND, category: usize, group: usize, action: Action) {
                 }),
             );
         }
+    }
+}
+
+/// 类别与栏目共用名称编辑框，确定才返回新名称，取消或关闭不提交。
+pub(crate) unsafe fn rename(owner: HWND, title: &str, current: String) -> Option<String> {
+    match show(owner, title, (324, 112), Dialog::Rename(current)) {
+        Some(Dialog::Rename(value)) => Some(value.trim().to_string()),
+        _ => None,
     }
 }
 
@@ -423,7 +429,7 @@ unsafe fn populate(hwnd: HWND, state: &State) {
                 button(hwnd, font, "取消", 282, 194, 72, 21, IDCANCEL);
             }
             Dialog::Rename(value) => {
-                label(hwnd, font, "请输入新的栏目标题:", 14, 14, 290, -1);
+                label(hwnd, font, "请输入新的名称：", 14, 14, 290, -1);
                 ctrl(
                     hwnd,
                     font,
@@ -1382,7 +1388,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     Dialog::Rename(title) | Dialog::Create(title) => {
                         if value.trim().is_empty() {
-                            error = Some("栏目标题不能为空。");
+                            error = Some("名称不能为空。");
                         } else {
                             *title = value;
                         }

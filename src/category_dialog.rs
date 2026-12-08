@@ -20,16 +20,34 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT, app: &AppState, selected: usize)
         18, 50, 382, 334, ID_CAT_LIST);
     SendMessageW(list, LB_SETITEMHEIGHT, 0, 24);
     refresh_category_listbox(list, &app.categories, selected);
-    let edit = create_ctrl(hwnd, font, "EDIT", "", WS_EX_CLIENTEDGE, WS_TABSTOP | ES_AUTOHSCROLL as u32,
-        22, 354, 274, 22, ID_CAT_RENAME_EDIT);
-    let save = create_ctrl(hwnd, font, "BUTTON", "保存名称", 0, WS_TABSTOP, 300, 354, 96, 22, ID_CAT_RENAME_OK);
-    ShowWindow(edit, SW_HIDE); ShowWindow(save, SW_HIDE);
     create_ctrl(hwnd, font, "STATIC", "修改图标：", 0, 0, 18, 405, 64, 18, -1);
     create_ctrl(hwnd, font, "BUTTON", "", 0, WS_TABSTOP | BS_OWNERDRAW as u32, 80, 402, 22, 22, ID_CAT_BTN_ICON);
     create_ctrl(hwnd, font, "BUTTON", "增加图标", 0, WS_TABSTOP, 110, 402, 64, 22, ID_CAT_ADD_ICON);
     create_ctrl(hwnd, font, "BUTTON", "管理图标", 0, WS_TABSTOP, 178, 402, 64, 22, ID_CAT_MANAGE_ICONS);
     create_ctrl(hwnd, font, "BUTTON", "关闭", 0, WS_TABSTOP | BS_DEFPUSHBUTTON as u32, 328, 402, 72, 22, IDCANCEL);
     windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(list);
+}
+
+pub unsafe fn rename(owner: HWND, index: usize) {
+    let snapshot = crate::APP_STATE.with(|cell| {
+        let guard = cell.try_borrow().ok()?;
+        let category = guard.as_ref()?.categories.get(index)?;
+        Some((category.id.clone(), category.name.clone()))
+    });
+    let Some((id, current)) = snapshot else { return; };
+    let Some(name) = crate::column_dialog::rename(owner, "类别改名", current) else { return; };
+    let updated = crate::APP_STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let app = guard.as_mut()?;
+        let index = app.categories.iter().position(|category| category.id == id)?;
+        app.categories[index].name = name;
+        app.persist_data();
+        Some((app.main_hwnd, app.categories.clone(), index))
+    });
+    if let Some((main, categories, selected)) = updated {
+        refresh_category_listbox(GetDlgItem(owner, ID_CAT_LIST), &categories, selected);
+        InvalidateRect(main, ptr::null(), 0);
+    }
 }
 
 unsafe fn fill(dc: HDC, rect: &RECT, color: u32) {

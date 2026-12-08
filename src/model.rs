@@ -152,6 +152,41 @@ pub struct AppDataStore {
 mod runtime_tree_tests {
     use super::*;
     #[test]
+    fn missing_data_initializes_minimal_entries_and_existing_data_is_preserved() {
+        let base = std::env::temp_dir().join(format!("kstart-default-data-{}-{}",
+            std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let store = AppDataStore::load(&base);
+        assert_eq!(store.categories.len(), 1);
+        assert_eq!(store.columns.len(), 1);
+        assert_eq!(store.columns[0].name, "默认栏目");
+        let tree = store.build_runtime_tree(&base, &Default::default(), &Default::default());
+        let items = &tree[0].groups[0].items;
+        assert_eq!(items.iter().map(|item| item.name.as_str()).collect::<Vec<_>>(),
+            ["我的电脑", "我的文档", "豆包", "notepad"]);
+        assert_eq!((items[0].target_kind, items[0].target_path.as_str()), (TargetKind::System, "shell:MyComputerFolder"));
+        assert_eq!((items[1].target_kind, items[1].target_path.as_str()), (TargetKind::System, "shell:Personal"));
+        assert_eq!((items[2].target_kind, items[2].target_path.as_str()), (TargetKind::Web, "https://doubao.com"));
+        assert_eq!(items[3].target_kind, TargetKind::File);
+        assert!(Path::new(&items[3].target_path).is_absolute());
+        assert_eq!(Path::new(&items[3].target_path).file_name().unwrap(), "notepad.exe");
+        let mut custom = store;
+        custom.categories[0].name = "保留用户分类".into();
+        let mut extra = custom.categories[0].clone();
+        extra.id = "cat_custom".into();
+        custom.categories.push(extra);
+        custom.shortcuts[2].target_path = "https://example.com/custom".into();
+        custom.save(&base);
+        let before = fs::read(base.join("user/data.json")).unwrap();
+        assert!(!base.join("user/config.ini").exists());
+        let loaded = AppDataStore::load(&base);
+        assert_eq!(loaded.categories.len(), 2);
+        assert_eq!(loaded.categories[0].name, "保留用户分类");
+        assert_eq!(loaded.shortcuts[2].target_path, "https://example.com/custom");
+        assert_eq!(fs::read(base.join("user/data.json")).unwrap(), before);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn legacy_membership_order_survives_sort_save_and_reload() {
         let base=std::env::temp_dir().join(format!("kstart-column-time-{}",std::process::id()));
         let mut store=AppDataStore::default_store();
@@ -412,223 +447,37 @@ impl AppDataStore {
         max_n + 1
     }
 
-    /// 默认初始数据（包含“我的程序”与“编程开发”两大分类、4 个栏目、23 个快捷方式）
+    /// 首次启动只创建一个分类、一个默认栏目和四个常用入口。
     pub fn default_store() -> Self {
+        let notepad = std::env::var_os("SystemRoot")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+            .join("System32").join("notepad.exe").to_string_lossy().into_owned();
+        let entries = [
+            ("我的电脑", "shell:MyComputerFolder", TargetKind::System,
+                crate::system_icons::relative_path("shell:MyComputerFolder", "")),
+            ("我的文档", "shell:Personal", TargetKind::System,
+                crate::system_icons::relative_path("shell:Personal", "")),
+            ("豆包", "https://doubao.com", TargetKind::Web, "icons/url.ico"),
+            ("notepad", notepad.as_str(), TargetKind::File, notepad.as_str()),
+        ];
         Self {
-            categories: vec![
-                CategoryRecord {
-                    id: "cat_1".to_string(),
-                    name: "我的程序".to_string(),
-                    icon: "cat_laptop".to_string(),
-                    encrypted: false,
-                    sort_order: 1,
-                },
-                CategoryRecord {
-                    id: "cat_2".to_string(),
-                    name: "编程开发".to_string(),
-                    icon: "cat_cube".to_string(),
-                    encrypted: false,
-                    sort_order: 2,
-                },
-            ],
-            columns: vec![
-                ColumnRecord {
-                    view: Default::default(),
-                    id: "col_1".to_string(),
-                    category_id: "cat_1".to_string(),
-                    name: "系统功能".to_string(),
-                    encrypted: false,
-                    sort_order: 1,
-                },
-                ColumnRecord {
-                    view: Default::default(),
-                    id: "col_2".to_string(),
-                    category_id: "cat_1".to_string(),
-                    name: "办公软件".to_string(),
-                    encrypted: false,
-                    sort_order: 2,
-                },
-                ColumnRecord {
-                    view: Default::default(),
-                    id: "col_3".to_string(),
-                    category_id: "cat_2".to_string(),
-                    name: "开发工具".to_string(),
-                    encrypted: false,
-                    sort_order: 1,
-                },
-                ColumnRecord {
-                    view: Default::default(),
-                    id: "col_4".to_string(),
-                    category_id: "cat_2".to_string(),
-                    name: "AI".to_string(),
-                    encrypted: false,
-                    sort_order: 2,
-                },
-            ],
-            shortcuts: vec![
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_1".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "msedge".to_string(),
-                    target_path: "msedge.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_msedge".to_string(),
-                    args: String::new(),
-                    work_dir: String::new(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 1,
-                },
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_2".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "7zFM".to_string(),
-                    target_path: "7zFM.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_7zfm".to_string(),
-                    args: String::new(),
-                    work_dir: String::new(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 2,
-                },
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_3".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "郑煤机集团ERP系统".to_string(),
-                    target_path: "explorer.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_erp".to_string(),
-                    args: String::new(),
-                    work_dir: String::new(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 3,
-                },
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_4".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "Everything".to_string(),
-                    target_path: "Everything.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_everything".to_string(),
-                    args: String::new(),
-                    work_dir: String::new(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 4,
-                },
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_5".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "语雀".to_string(),
-                    target_path: "yuque.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_yuque".to_string(),
-                    args: String::new(),
-                    work_dir: String::new(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 5,
-                },
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_6".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "UniVPN".to_string(),
-                    target_path: "UniVPN.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_univpn".to_string(),
-                    args: String::new(),
-                    work_dir: String::new(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 6,
-                },
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_7".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "微信".to_string(),
-                    target_path: "WeChat.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_wechat".to_string(),
-                    args: String::new(),
-                    work_dir: String::new(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 7,
-                },
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_8".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "PreventTurnOff_x6..".to_string(),
-                    target_path: "D:\\soft\\PreventTurnOff\\PreventTurnOff.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_prevent".to_string(),
-                    args: String::new(),
-                    work_dir: "D:\\soft\\PreventTurnOff".to_string(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 8,
-                },
-                ShortcutRecord {
-                    column_added_at: 0,
-                    id: "sc_9".to_string(),
-                    category_id: "cat_1".to_string(),
-                    column_id: "col_1".to_string(),
-                    name: "clash-verge".to_string(),
-                    target_path: "clash-verge.exe".to_string(),
-                    target_kind: None,
-                    path_mode: None,
-                    work_dir_mode: None,
-                    icon_key: "app_clash".to_string(),
-                    args: String::new(),
-                    work_dir: String::new(),
-                    remark: String::new(),
-                    text_color: "#000000".to_string(),
-                    minimize_on_run: false,
-                    sort_order: 9,
-                },
-            ],
+            categories: vec![CategoryRecord {
+                id: "cat_1".into(), name: "我的程序".into(), icon: "cat_laptop".into(),
+                encrypted: false, sort_order: 1,
+            }],
+            columns: vec![ColumnRecord {
+                view: Default::default(), id: "col_1".into(), category_id: "cat_1".into(),
+                name: "默认栏目".into(), encrypted: false, sort_order: 1,
+            }],
+            shortcuts: entries.into_iter().enumerate().map(|(index, (name, target, kind, icon))| ShortcutRecord {
+                column_added_at: 0, id: format!("sc_{}", index + 1),
+                category_id: "cat_1".into(), column_id: "col_1".into(),
+                name: name.into(), target_path: target.into(), target_kind: Some(kind),
+                path_mode: kind.path_mode(target), work_dir_mode: None, icon_key: icon.into(),
+                args: String::new(), work_dir: String::new(), remark: String::new(),
+                text_color: String::new(), minimize_on_run: false, sort_order: index as i32 + 1,
+            }).collect(),
         }
     }
 }
