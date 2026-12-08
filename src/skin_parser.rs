@@ -127,7 +127,7 @@ pub enum ToolButtonKind {
     MainMenu,
     /// 视图模式切换按钮 (原 cmd8 / button8)
     ViewMode,
-    /// 快捷换肤画刷按钮 (原 cmd9 / button9)
+    /// 热键管理快捷入口（原 cmd9 / button9，保留历史枚举及 BtnThemeBrush 配置键兼容皮肤）
     ThemeBrush,
     /// 热键管理按钮 (原 cmd10 / button10)
     Hotkey,

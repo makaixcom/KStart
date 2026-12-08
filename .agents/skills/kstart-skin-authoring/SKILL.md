@@ -36,6 +36,8 @@ description: 新增、迁移或排查 KStart 皮肤包时使用，覆盖 Setup.i
 
 花括号表示需展开的字段后缀。例如 `CornerMaskTopLeftWidth`。`CategoryTabDirection=1` 为纵向，`2` 为横向。迁移带类别标题的皮肤时核对 `ClassShowText` 和 `ClassText*` 的兼容读取。搜索框轮廓已经画在窗口贴图里的皮肤应配置 `SearchBoxUseSkinBackground=1`。
 
+`BtnThemeBrush*` / `ThemeBrush` 是 `button9` 的历史命名，实际点击功能为热键管理，沿用原贴图和位置，不根据画刷图案推断为换肤。`BtnHotkey*` / `button10` 同样进入热键管理；皮肤管理继续使用标题按钮和菜单入口。
+
 ## 3. 验证
 
 1. 用隔离配置的 `Skin` 指向待验证皮肤，确认皮肤在列表中可发现，配置和贴图成功加载。

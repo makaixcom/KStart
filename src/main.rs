@@ -2623,9 +2623,9 @@ unsafe extern "system" fn main_wnd_proc(
                                             ActivePopupMenu::SkinQuickMenu
                                         };
                                 }
-                                HitTarget::ToolButton(ToolButtonKind::ThemeBrush) => {
+                                HitTarget::ToolButton(ToolButtonKind::ThemeBrush | ToolButtonKind::Hotkey) => {
                                     app.popup_menu = ActivePopupMenu::None;
-                                    modal_to_open = Some(ActiveModal::SkinManager);
+                                    modal_to_open = Some(ActiveModal::HotkeyManager(None));
                                 }
                                 HitTarget::ToolButton(ToolButtonKind::MainMenu) => {
                                     app.menu_scroll = 0;
@@ -3040,6 +3040,7 @@ unsafe extern "system" fn main_wnd_proc(
                 && GetKeyState(VK_MENU as i32) >= 0;
             let mut search_submission = None;
             let mut cancel_drag = false;
+            let mut handled = false;
             APP_STATE.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(app) = guard.as_mut() {
@@ -3048,6 +3049,7 @@ unsafe extern "system" fn main_wnd_proc(
                             && matches!(app.modal, ActiveModal::None)
                             && app.popup_menu == ActivePopupMenu::None
                         {
+                            handled = true;
                             // 全选当前栏目，包含滚动区域外的项目，不写入用户数据。
                             let count = app.categories.get(app.active_category)
                                 .and_then(|cat| cat.groups.get(cat.active_group_index.min(cat.groups.len().saturating_sub(1))))
@@ -3059,6 +3061,7 @@ unsafe extern "system" fn main_wnd_proc(
                         }
 
                         if vk == VK_ESCAPE {
+                            handled = true;
                             if app.dragging_shortcut.take().is_some() {
                                 app.drag_source = None;
                             app.drag_hover = Default::default();
@@ -3079,7 +3082,9 @@ unsafe extern "system" fn main_wnd_proc(
                             return;
                         }
 
-                        if app.popup_menu == ActivePopupMenu::SearchMode {
+                        if app.popup_menu == ActivePopupMenu::SearchMode
+                            && matches!(vk, VK_UP | VK_DOWN | VK_RETURN) {
+                            handled = true;
                             let len = SearchMode::OPTIONS.len();
                             let index = match app.hover_target {
                                 HitTarget::SearchModeItem(index) => index,
@@ -3101,6 +3106,7 @@ unsafe extern "system" fn main_wnd_proc(
                             && app.search_focused
                             && app.popup_menu == ActivePopupMenu::None
                         {
+                            handled = true;
                             if lparam & (1 << 30) == 0 {
                                 search_submission =
                                     Some((app.user_cfg.search_mode, app.search_query.clone()));
@@ -3109,11 +3115,14 @@ unsafe extern "system" fn main_wnd_proc(
                         }
 
                         if vk == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_TAB {
+                            handled = true;
                             app.search_focused = true;
                         }
                     }
                 }
             });
+            // F1 等非本程序快捷键交回系统，不同步控件或改变焦点，兼容外部截图热键。
+            if !handled { return DefWindowProcW(hwnd, msg, wparam, lparam); }
             popup::sync(hwnd);
             main_search::sync(hwnd);
             if cancel_drag { ReleaseCapture(); }

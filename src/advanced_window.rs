@@ -98,7 +98,7 @@ pub struct Runtime {
     pub shortcut_scroll: usize,
     pub shortcut_scroll_grab: Option<i32>,
     pub volume_indicator: Option<(u8, Instant)>,
-    tool_hover: Option<(usize, Instant)>,
+    tool_hover: Option<(String, Instant)>,
     pub tooltip: Option<(i32, i32, String)>,
     pub tooltip_hwnd: HWND,
     pub shown_tooltip: Option<(i32, i32, String, u32)>,
@@ -747,6 +747,7 @@ pub(crate) unsafe fn tick_at(hwnd: HWND, cursor: POINT) {
         if app.popup_menu != crate::renderer::ActivePopupMenu::None {
             return None;
         }
+        let hover_content = crate::tooltip::hover_content(app);
         let state = &mut app.advanced_window;
         state.update_dock_interaction(inside, mouse_buttons());
         let settings = &app.user_cfg.advanced;
@@ -757,36 +758,18 @@ pub(crate) unsafe fn tick_at(hwnd: HWND, cursor: POINT) {
             state.volume_indicator = None;
         }
         let previous_tip = state.tooltip.clone();
-        let tooltip_kind = settings.number(Key::Tooltips);
-        if let crate::renderer::HitTarget::ShortcutItem(index) = app.hover_target {
-            if visible && inside && state.dock_hidden.is_none() && tooltip_kind < 2 {
-                if state.tool_hover.is_none_or(|(last, _)| last != index) {
-                    state.tool_hover = Some((index, now));
+        if let Some((target, label)) = hover_content {
+            if visible && inside && state.dock_hidden.is_none() {
+                if state.tool_hover.as_ref().is_none_or(|(last, _)| last != &target) {
+                    state.tool_hover = Some((target, now));
                     state.tooltip = None;
-                } else if state.tooltip.is_none()
-                    && state.tool_hover.is_some_and(|(_, then)| {
-                        now.duration_since(then) >= Duration::from_millis(500)
+                } else if state.tool_hover.as_ref().is_some_and(|(_, then)| {
+                        now.duration_since(*then) >= Duration::from_millis(500)
                     })
                 {
-                    if let Some(item) = app
-                        .categories
-                        .get(app.active_category)
-                        .and_then(|c| {
-                            c.groups
-                                .get(c.active_group_index.min(c.groups.len().saturating_sub(1)))
-                        })
-                        .and_then(|g| g.items.get(index))
-                    {
-                        let label = {
-                            let path = if matches!(item.target_kind,
-                                crate::targets::TargetKind::File | crate::targets::TargetKind::Folder) {
-                                crate::targets::resolve_path(&app.base_dir, &item.target_path).to_string_lossy().into_owned()
-                            } else { item.target_path.clone() };
-                            format!("{}\n{}\n{}", item.name.replace(['\r', '\n'], " "), path, item.remark)
-                        };
-                        state.tooltip =
-                            Some((cursor.x - rect.left + 12, cursor.y - rect.top + 17, label));
-                    }
+                    let (x, y) = state.tooltip.as_ref().map(|tip| (tip.0, tip.1))
+                        .unwrap_or((cursor.x - rect.left + 12, cursor.y - rect.top + 17));
+                    state.tooltip = Some((x, y, label));
                 }
             } else {
                 state.tool_hover = None;

@@ -351,16 +351,16 @@ unsafe extern "system" fn edit_proc(
         }
         return result;
     }
-    if message == WM_LBUTTONDOWN {
+    if matches!(message, WM_LBUTTONDOWN | WM_MOUSEMOVE) {
         APP_STATE.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(app) = guard.as_mut() {
-                    app.popup_menu = ActivePopupMenu::None;
+                    if message == WM_LBUTTONDOWN { app.popup_menu = ActivePopupMenu::None; }
                     app.hover_target = HitTarget::SearchBox;
                 }
             }
         });
-        crate::popup::sync(parent);
+        if message == WM_LBUTTONDOWN { crate::popup::sync(parent); }
     }
     if message == WM_KEYDOWN {
         let vk = wp as u16;
@@ -562,6 +562,19 @@ mod tests {
             });
             sync(parent);
             assert_eq!(selection(edit), (0, 16), "同步或重绘不得重置选区");
+            // 未定义的功能键不能提前应用焦点同步状态，干扰外部截图工具接管输入。
+            APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().search_focused = false);
+            SendMessageW(parent, WM_KEYDOWN, VK_F1 as usize, 0);
+            assert_eq!(GetFocus(), edit, "主窗口收到未定义的 F1 时不能把焦点从输入框拉回");
+            assert_eq!(selection(edit), (0, 16));
+            APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().search_focused = true);
+            SendMessageW(edit, WM_KEYDOWN, VK_F1 as usize, 0);
+            assert_eq!(GetFocus(), edit);
+            assert_eq!(selection(edit), (0, 16));
+            SetFocus(parent);
+            SendMessageW(parent, WM_KEYDOWN, VK_F1 as usize, 0);
+            assert_eq!(GetFocus(), parent, "主界面为焦点时，未定义的 F1 不得改变窗口焦点");
+            SetFocus(edit);
             with_keys(&[], || {
                 SendMessageW(edit, WM_KEYDOWN, VK_END as usize, 0);
             });

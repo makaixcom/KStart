@@ -44,6 +44,18 @@ cargo run --offline -- --dump-screenshot $kstartShot
    - **数据提交**：检查确认、取消和运行期持久化，仅比较测试目录中的前后数据。
 4. 用 `try/finally` 清理本次启动的测试进程，通过保存的 PID 或进程对象确认退出。保留用户原有的 KStart 进程。
 
+### 主界面工具栏入口回归
+
+控件提示回归：设置 `KSTART_CONTROL_TOOLTIP_UI_BASE` 为含公共资源的隔离目录，运行 `cargo test --offline --bin kstart main_controls_hover_tips_when_requested -- --nocapture --test-threads=1`。检查五个工具栏按钮、三个标题按钮、原生搜索输入框及右侧搜索选项按钮的提示文字、普通字体、移出隐藏，以及输入焦点、文字和选区保持；输出 `control-tip-*.png`。搜索框通过原生 EDIT 的鼠标消息验证，其余通过主窗口消息验证。
+
+顶部最近使用名称、插件中心及邮件检测提示也由上述回归覆盖，包含最近使用名称更新和置空。F1 默认处理回归复用 `KSTART_SEARCH_EDIT_UI_BASE` 下的 `native_main_search_keyboard_and_layout_when_requested`，检查主窗口、原生输入框和待同步焦点状态收到 F1 时焦点及选区保持；这是窗口消息回归，不等同于 PixPin 物理按键验收。
+
+设置 `KSTART_TOOLBAR_UI_BASE` 为包含公共资源的隔离目录，运行 `cargo test --offline --bin kstart live_messenger_toolbar_actions_when_requested -- --nocapture --test-threads=1`。使用 LiveMessenger(搜索版) 的实际配置与贴图，按从左到右顺序重放五个按钮的按下、松开消息，检查主菜单、类别管理、栏目排序、添加新栏目、热键管理，以及取消后栏目数据和主窗口仍保留；截图输出到 `toolbar-shots/`。此检查使用消息模拟，不代表物理鼠标实测。
+
+### 分类与栏目悬停提示回归
+
+分类与栏目悬停提示回归：设置 `KSTART_NAV_TOOLTIP_UI_BASE` 为含公共资源的隔离目录，运行 `cargo test --offline --bin kstart category_and_column_hover_tips_when_requested -- --nocapture --test-threads=1`。用真实主窗口消息和坐标重放检查分类名称、栏目数量、空栏目、实时数量变化、跨分类切换、移出隐藏、长名称折行、屏幕边界及提示不抢焦点，并导出目录内的 `*-tooltip.png`。快捷方式提示设置单独检查，不改变导航提示的默认可见性。
+
 ### 类别管理与名称编辑回归
 
 类别管理贴边隐藏与名称编辑回归：设置 `KSTART_CATEGORY_UI_BASE` 为包含 `skin/`、`assets/`、`icons/` 和隔离 `user/` 的测试目录，运行 `cargo test --offline --bin kstart category_manager_docking_and_rename_when_requested -- --nocapture --test-threads=1`。测试在真实窗口中重放三轮贴边移入、移出，检查类别与栏目改名的确定、取消、关闭及持久化，检查类别父窗口恢复、重复入口和关于窗口共存，并导出 `category-shots/` 画面。坐标重放不等同于物理鼠标验收。

@@ -34,6 +34,90 @@ pub(crate) unsafe fn menu_window() -> HWND {
 type Step = Box<dyn FnOnce(HWND)>;
 
 #[test]
+fn live_messenger_toolbar_actions_when_requested() {
+    let Some(base) = std::env::var_os("KSTART_TOOLBAR_UI_BASE") else { return; };
+    let base = PathBuf::from(base);
+    let shots = base.join("toolbar-shots"); fs::create_dir_all(&shots).unwrap();
+    let mut config = UserConfig::default();
+    config.configured_skin = Some("LiveMessenger(搜索版)".into());
+    config.window_width = 446; config.window_height = 680;
+    config.save(&base);
+    let mut app = AppState::new(base.clone(), ActivePopupMenu::None).unwrap();
+    app.append_column(0, "第二栏目".into()).unwrap();
+    app.user_cfg.startup_lock = false;
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = Some(app));
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_LINK_CLASS });
+        let instance = GetModuleHandleW(ptr::null());
+        let native = to_wide(NATIVE_MODAL_CLASS_NAME);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(native_modal_wnd_proc), hInstance: instance,
+            lpszClassName: native.as_ptr(), ..std::mem::zeroed() });
+        let class = to_wide("KStartToolbarRegression");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(main_wnd_proc), hInstance: instance,
+            lpszClassName: class.as_ptr(), ..std::mem::zeroed() });
+        popup::register(instance);
+        let main = CreateWindowExW(0, class.as_ptr(), ptr::null(), WS_POPUP,
+            100, 100, 446, 680, 0, 0, instance, ptr::null());
+        assert_ne!(main, 0);
+        APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().main_hwnd = main);
+        ShowWindow(main, SW_SHOWNOACTIVATE);
+        let mut previous_x = -1;
+        for kind in [ToolButtonKind::MainMenu, ToolButtonKind::Category, ToolButtonKind::Backup,
+            ToolButtonKind::FolderLock, ToolButtonKind::ThemeBrush] {
+            let (x, y) = APP_STATE.with(|cell| {
+                let guard = cell.try_borrow().unwrap(); let app = guard.as_ref().unwrap();
+                let button = app.skin_cfg.tool_buttons.iter().find(|button| button.kind == kind).unwrap();
+                let (w, h) = (app.user_cfg.window_width, app.user_cfg.window_height);
+                let point = (button.left.resolve(w, h) + 2, button.top.resolve(w, h) + 2);
+                assert_eq!(renderer::hit_test_main(point.0, point.1, w, h, &app.skin_cfg, &app.skin_assets,
+                    &app.categories, app.active_category, &app.user_cfg.advanced, 0), HitTarget::ToolButton(kind));
+                point
+            });
+            assert!(x > previous_x, "截图中的五个入口必须保持从左到右的原顺序"); previous_x = x;
+            if matches!(kind, ToolButtonKind::FolderLock | ToolButtonKind::ThemeBrush) {
+                enable(true);
+                let expected = if kind == ToolButtonKind::FolderLock { "添加栏目" } else { "热键管理" };
+                let shot = shots.join(if kind == ToolButtonKind::FolderLock { "new-column.png" } else { "hotkeys.png" });
+                queue(move |hwnd| {
+                    let mut title = [0u16; 80]; let length = GetWindowTextW(hwnd, title.as_mut_ptr(), 80);
+                    assert_eq!(String::from_utf16_lossy(&title[..length as usize]), expected);
+                    assert_paint_settles(hwnd, expected); capture_full(hwnd, &shot);
+                    PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+                });
+            }
+            let position = (x as u16 as usize | ((y as u16 as usize) << 16)) as isize;
+            SendMessageW(main, WM_LBUTTONDOWN, 1, position);
+            SendMessageW(main, WM_LBUTTONUP, 0, position);
+            match kind {
+                ToolButtonKind::MainMenu => {
+                    APP_STATE.with(|cell| assert_eq!(cell.try_borrow().unwrap().as_ref().unwrap().popup_menu, ActivePopupMenu::MainMenu));
+                    popup::dismiss(main);
+                }
+                ToolButtonKind::Category | ToolButtonKind::Backup => {
+                    let hwnd = APP_STATE.with(|cell| {
+                        let guard = cell.try_borrow().unwrap(); let app = guard.as_ref().unwrap();
+                        assert!(if kind == ToolButtonKind::Category { matches!(app.modal, ActiveModal::CategoryManager { .. }) }
+                            else { matches!(app.modal, ActiveModal::ColumnSort { .. }) });
+                        app.modal_hwnd
+                    });
+                    assert_ne!(hwnd, 0); SendMessageW(GetDlgItem(hwnd, IDCANCEL), BM_CLICK, 0, 0);
+                }
+                _ => {
+                    assert!(STEPS.with(|steps| steps.borrow().is_empty()), "按钮必须打开预期的原生编辑器，不能误开皮肤管理器");
+                    enable(false);
+                }
+            }
+        }
+        APP_STATE.with(|cell| assert_eq!(cell.try_borrow().unwrap().as_ref().unwrap().categories[0].groups.len(), 2));
+        assert_paint_settles(main, "工具栏按钮回归后主界面");
+        capture_full(main, &shots.join("main-toolbar.png"));
+        DestroyWindow(main);
+    }
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
+}
+
+#[test]
 fn first_run_advanced_defaults_and_existing_choices_when_requested() {
     let Some(base) = std::env::var_os("KSTART_DEFAULT_OPTIONS_UI_BASE") else { return; };
     let base = PathBuf::from(base);
