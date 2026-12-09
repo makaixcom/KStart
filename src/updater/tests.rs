@@ -134,6 +134,33 @@ fn locked_file_does_not_leave_partial_update() {
     assert_eq!(fs::read(target.join(UPDATER_NAME)).unwrap(), b"old-updater");
     assert!(!target.join("assets/中文 资源.txt").exists());
 }
+
+#[test]
+fn temporary_executable_lock_is_retried_until_released() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixture::new();
+    let package = fixture.package();
+    let target = fixture.target();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(target.join("kstart.exe"))
+        .unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        drop(lock);
+    });
+    install_files(
+        &package,
+        &target,
+        "kstart.exe",
+        &fixture.0.join("backup"),
+        || Ok(()),
+    )
+    .unwrap();
+    release.join().unwrap();
+    assert_eq!(fs::read(target.join("kstart.exe")).unwrap(), b"new-program");
+}
 #[test]
 fn rejects_traversal_user_data_duplicates_and_wrong_version() {
     for name in [

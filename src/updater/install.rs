@@ -189,7 +189,20 @@ fn atomic_copy(source: &Path, target: &Path) -> Result<()> {
             .and_then(|_| output.sync_all())
             .map_err(|e| e.to_string())?;
         drop(output);
-        fs::rename(&pending, target).map_err(|e| e.to_string())
+        // 退出进程的映像清理、杀毒扫描可能短暂占用 EXE；保留同一临时文件有限重试。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match fs::rename(&pending, target) {
+                Ok(()) => break Ok(()),
+                Err(error)
+                    if matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(error) => break Err(format!("原子替换 {} 失败：{error}", target.display())),
+            }
+        }
     })();
     if result.is_err() {
         let _ = fs::remove_file(&pending);
@@ -233,7 +246,8 @@ pub fn install_files(
     let mut changed = 0;
     let applied = (|| {
         for (source, destination, _, _) in &entries {
-            atomic_copy(source, destination)?;
+            atomic_copy(source, destination)
+                .map_err(|error| format!("替换文件 {} 失败：{error}", destination.display()))?;
             changed += 1;
         }
         restart()

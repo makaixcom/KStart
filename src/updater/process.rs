@@ -11,7 +11,13 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    System::Threading::{OpenProcess, WaitForSingleObject},
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+        Threading::{OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject},
+    },
 };
 
 pub struct PreparedUpdate {
@@ -48,6 +54,7 @@ pub fn launch(
         .parent()
         .ok_or("找不到程序安装目录")?
         .to_path_buf();
+    ensure_no_other_instances(&executable, std::process::id())?;
     let updater = target.join(UPDATER_NAME);
     if !updater.is_file() {
         return Err("安装目录缺少 kstart-updater.exe，请完整解压新版发行包后重试。".into());
@@ -149,6 +156,46 @@ impl Parent {
         }
     }
 }
+// 不能只等发起升级的 PID：同一路径的其他实例也会占用 Windows 映像。
+fn ensure_no_other_instances(executable: &Path, ignored_pid: u32) -> Result<()> {
+    let expected = fs::canonicalize(executable).map_err(|e| e.to_string())?;
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == -1 {
+            return Err(format!(
+                "检查程序占用失败：{}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let snapshot = Parent(snapshot);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = Process32FirstW(snapshot.0, &mut entry);
+        while found != 0 {
+            if entry.th32ProcessID != ignored_pid {
+                let handle = OpenProcess(0x1000, 0, entry.th32ProcessID);
+                if handle != 0 {
+                    let process = Parent(handle);
+                    let mut path = vec![0u16; 32768];
+                    let mut length = path.len() as u32;
+                    if QueryFullProcessImageNameW(process.0, 0, path.as_mut_ptr(), &mut length) != 0
+                    {
+                        let path =
+                            PathBuf::from(String::from_utf16_lossy(&path[..length as usize]));
+                        if fs::canonicalize(path).is_ok_and(|path| {
+                            path.to_string_lossy()
+                                .eq_ignore_ascii_case(&expected.to_string_lossy())
+                        }) {
+                            return Err(format!("同一安装目录还有 KStart 实例正在运行（PID {}）。请退出其他实例后重试升级。", entry.th32ProcessID));
+                        }
+                    }
+                }
+            }
+            found = Process32NextW(snapshot.0, &mut entry);
+        }
+    }
+    Ok(())
+}
 pub fn execute_job(directory: &Path) -> Result<()> {
     let directory = fs::canonicalize(directory).map_err(|e| e.to_string())?;
     let status_path = directory.join("status.json");
@@ -218,6 +265,7 @@ pub fn execute_job(directory: &Path) -> Result<()> {
         report(Phase::Extracting, "正在解压并检查更新文件。")?;
         let package =
             install::extract_package(&archive, &directory.join("unpack"), &job.release.version)?;
+        ensure_no_other_instances(&target.join(&job.executable), job.parent_pid)?;
         report(Phase::Ready, "更新已准备好，正在等待 KStart 退出。")?;
         let waiting = Instant::now();
         while !directory.join("proceed").exists() {
@@ -232,6 +280,9 @@ pub fn execute_job(directory: &Path) -> Result<()> {
         if !parent.exited(120_000)? {
             return Err("等待主程序退出超时，未替换文件".into());
         }
+        // 等待已完成，安装前释放不再使用的进程句柄。
+        drop(parent);
+        ensure_no_other_instances(&target.join(&job.executable), job.parent_pid)?;
         report(Phase::Installing, "正在安装更新并重启 KStart。")?;
         install::install_files(
             &package,
@@ -278,6 +329,66 @@ pub fn execute_job(directory: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exited_parent_image_can_be_replaced_after_closing_process_handle() {
+        use std::{fs, os::windows::process::CommandExt, process::Command};
+        let root = std::env::temp_dir().join(format!("kstart-parent-image-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let executable = root.join("parent.exe");
+        fs::copy(
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32/cmd.exe"),
+            &executable,
+        )
+        .unwrap();
+        let mut child = Command::new(&executable)
+            .args(["/c", "exit 0"])
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        let parent = super::Parent::open(child.id()).unwrap();
+        assert!(parent.exited(5000).unwrap());
+        child.wait().unwrap();
+        drop(child);
+        let pending = root.join("replacement.tmp");
+        fs::write(&pending, b"replacement").unwrap();
+        drop(parent);
+        fs::rename(&pending, &executable).unwrap();
+        assert_eq!(fs::read(&executable).unwrap(), b"replacement");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn another_instance_of_same_image_is_detected_until_exit() {
+        use std::{fs, os::windows::process::CommandExt, process::Command};
+        let root =
+            std::env::temp_dir().join(format!("kstart-multiple-images-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let executable = root.join("instance.exe");
+        fs::copy(
+            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32/cmd.exe"),
+            &executable,
+        )
+        .unwrap();
+        let mut child = Command::new(&executable)
+            .args(["/c", "pause"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap();
+        let result = super::ensure_no_other_instances(&executable, std::process::id());
+        let ignored = super::ensure_no_other_instances(&executable, child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(child);
+        assert!(result.unwrap_err().contains("还有 KStart 实例"));
+        ignored.unwrap();
+        super::ensure_no_other_instances(&executable, std::process::id()).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn parent_handle_tracks_the_live_process() {
         let parent = super::Parent::open(std::process::id()).unwrap();
