@@ -1,4 +1,4 @@
-//! 先校验、解压、完整备份，再逐文件原子替换；失败时按逆序恢复。
+//! 校验并解压后逐文件原子替换，不备份、不回滚。
 use super::{Result, UPDATER_NAME};
 use sha2::{Digest, Sha256};
 use std::{
@@ -129,10 +129,8 @@ pub fn extract_package(archive: &Path, destination: &Path, version: &str) -> Res
             .map_err(|e| e.to_string())?;
         files.push(relative);
     }
-    if !files.iter().any(|p| p == Path::new("kstart.exe"))
-        || !files.iter().any(|p| p == Path::new(UPDATER_NAME))
-    {
-        return Err("更新包缺少主程序或独立升级程序".into());
+    if !files.iter().any(|p| p == Path::new("kstart.exe")) {
+        return Err("更新包缺少主程序".into());
     }
     files.sort();
     Ok(Package { root, files })
@@ -213,7 +211,6 @@ pub fn install_files(
     package: &Package,
     target: &Path,
     executable: &str,
-    backup: &Path,
     restart: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     if safe_parts(executable)?.len() != 1
@@ -223,58 +220,38 @@ pub fn install_files(
         return Err("主程序文件名无效".into());
     }
     let target = fs::canonicalize(target).map_err(|e| e.to_string())?;
-    fs::create_dir(backup).map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
-    // 全部备份成功前，不修改任何已安装文件。
+    // 全部路径检查通过后才开始覆盖；兼容读取旧包，但不再安装旧升级器。
     for relative in &package.files {
+        if relative == Path::new(UPDATER_NAME) {
+            continue;
+        }
         let destination_relative = if relative == Path::new("kstart.exe") {
             PathBuf::from(executable)
         } else {
             relative.clone()
         };
         reject_links(&target, &destination_relative)?;
-        let destination = target.join(&destination_relative);
-        let old = destination.try_exists().map_err(|e| e.to_string())?;
-        let saved = backup.join(&destination_relative);
-        if old {
-            fs::create_dir_all(saved.parent().ok_or("备份路径无效")?).map_err(|e| e.to_string())?;
-            fs::copy(&destination, &saved).map_err(|e| format!("备份失败：{e}"))?;
-        }
-        entries.push((package.root.join(relative), destination, saved, old));
+        entries.push((
+            package.root.join(relative),
+            target.join(destination_relative),
+        ));
     }
-    super::write_json(&backup.join("journal.json"), &entries)?;
-    let mut changed = 0;
+    reject_links(&target, Path::new(UPDATER_NAME))?;
     let applied = (|| {
-        for (source, destination, _, _) in &entries {
+        for (source, destination) in &entries {
             atomic_copy(source, destination)
                 .map_err(|error| format!("替换文件 {} 失败：{error}", destination.display()))?;
-            changed += 1;
+        }
+        let legacy = target.join(UPDATER_NAME);
+        match fs::remove_file(&legacy) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("移除旧升级程序 {} 失败：{error}", legacy.display())),
         }
         restart()
     })();
-    if let Err(error) = applied {
-        let mut failures = Vec::new();
-        for (_, destination, saved, old) in entries[..changed].iter().rev() {
-            let result = if *old {
-                atomic_copy(saved, destination)
-            } else {
-                fs::remove_file(destination).map_err(|e| e.to_string())
-            };
-            if let Err(e) = result {
-                failures.push(e);
-            }
-        }
-        if failures.is_empty() {
-            return Err(format!(
-                "升级失败：{error}\n已恢复旧文件，备份保留于 {}",
-                backup.display()
-            ));
-        }
-        return Err(format!(
-            "升级失败：{error}\n部分文件恢复失败：{}\n请从备份恢复：{}",
-            failures.join("；"),
-            backup.display()
-        ));
-    }
-    Ok(())
+    applied.map_err(|error| {
+        format!("升级失败：{error}\n请重新解压完整发行包覆盖程序目录，保留 user 文件夹。")
+    })
 }

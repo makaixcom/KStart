@@ -1,7 +1,5 @@
-//! 独立升级进程握手：准备完成后才请求主程序退出，持有真实进程句柄等待退出。
-use super::{
-    install, network, read_json, write_json, Job, Phase, Release, Result, Status, UPDATER_NAME,
-};
+//! 主程序临时副本以升级模式握手：准备完成后才请求主程序退出，持有真实进程句柄等待退出。
+use super::{install, network, read_json, write_json, Job, Phase, Release, Result, Status};
 use std::{
     fs,
     os::windows::process::CommandExt,
@@ -28,7 +26,7 @@ pub struct PreparedUpdate {
 impl PreparedUpdate {
     pub fn commit(mut self) -> Result<()> {
         if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Err("独立升级程序已提前退出".into());
+            return Err("临时升级进程已提前退出".into());
         }
         fs::write(self.directory.join("proceed"), b"install").map_err(|e| e.to_string())?;
         self.committed = true;
@@ -55,10 +53,6 @@ pub fn launch(
         .ok_or("找不到程序安装目录")?
         .to_path_buf();
     ensure_no_other_instances(&executable, std::process::id())?;
-    let updater = target.join(UPDATER_NAME);
-    if !updater.is_file() {
-        return Err("安装目录缺少 kstart-updater.exe，请完整解压新版发行包后重试。".into());
-    }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -67,8 +61,8 @@ pub fn launch(
         std::env::temp_dir().join(format!("kstart-update-{}-{stamp}", std::process::id()));
     fs::create_dir(&directory).map_err(|e| e.to_string())?;
     let directory = fs::canonicalize(directory).map_err(|e| e.to_string())?;
-    fs::copy(updater, directory.join(UPDATER_NAME))
-        .map_err(|e| format!("准备独立升级程序失败：{e}"))?;
+    fs::copy(&executable, directory.join("kstart.exe"))
+        .map_err(|e| format!("准备临时升级进程失败：{e}"))?;
     let job = Job {
         protocol_version: super::PROTOCOL_VERSION,
         release: release.clone(),
@@ -83,12 +77,12 @@ pub fn launch(
         quiet,
     };
     write_json(&directory.join("job.json"), &job)?;
-    let child = Command::new(directory.join(UPDATER_NAME))
-        .arg("--job")
+    let child = Command::new(directory.join("kstart.exe"))
+        .arg("--update-job")
         .arg(&directory)
         .creation_flags(0x08000000)
         .spawn()
-        .map_err(|e| format!("启动独立升级程序失败：{e}"))?;
+        .map_err(|e| format!("启动临时升级进程失败：{e}"))?;
     let mut session = PreparedUpdate {
         directory,
         child,
@@ -118,7 +112,7 @@ pub fn launch(
             .is_some()
         {
             return Err(format!(
-                "独立升级程序提前退出，请查看 {}",
+                "临时升级进程提前退出，请查看 {}",
                 session.directory.join("error.log").display()
             ));
         }
@@ -284,21 +278,15 @@ pub fn execute_job(directory: &Path) -> Result<()> {
         drop(parent);
         ensure_no_other_instances(&target.join(&job.executable), job.parent_pid)?;
         report(Phase::Installing, "正在安装更新并重启 KStart。")?;
-        install::install_files(
-            &package,
-            &target,
-            &job.executable,
-            &directory.join("backup"),
-            || {
-                Command::new(target.join(&job.executable))
-                    .current_dir(&job.working_directory)
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| format!("重启 KStart 失败：{e}"))
-            },
-        )?;
+        install::install_files(&package, &target, &job.executable, || {
+            Command::new(target.join(&job.executable))
+                .current_dir(&job.working_directory)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("重启 KStart 失败：{e}"))
+        })?;
         report(Phase::Complete, "升级已完成。")?;
-        // 只清理本次任务自己创建的解压目录，保留旧文件、任务记录和诊断日志。
+        // 只清理本次任务自己创建的解压目录，保留任务记录和诊断日志。
         if package.root.parent() == Some(directory.as_path()) {
             let _ = fs::remove_dir_all(&package.root);
         }

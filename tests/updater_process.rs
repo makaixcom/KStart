@@ -1,8 +1,8 @@
-//! 运行真实升级 EXE，验证握手失败时退出并保留安装目录。
+//! 运行主程序的升级模式，验证握手失败时退出并保留安装目录。
 #![cfg(windows)]
 use kstart::updater::{read_json, write_json, Job, Phase, Release, Status};
 #[test]
-fn standalone_updater_reports_failure_without_touching_installation() {
+fn main_executable_update_mode_reports_failure_without_initializing_application() {
     let fixture = std::env::temp_dir().join(format!(
         "kstart-updater-process-{}-{}",
         std::process::id(),
@@ -13,6 +13,8 @@ fn standalone_updater_reports_failure_without_touching_installation() {
     ));
     std::fs::create_dir(&fixture).unwrap();
     let fixture = std::fs::canonicalize(fixture).unwrap();
+    let worker = fixture.join("kstart.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_kstart"), &worker).unwrap();
     let target = fixture.join("installed");
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("kstart.exe"), b"old-program").unwrap();
@@ -32,8 +34,9 @@ fn standalone_updater_reports_failure_without_touching_installation() {
         quiet: true,
     };
     write_json(&fixture.join("job.json"), &job).unwrap();
-    let outcome = std::process::Command::new(env!("CARGO_BIN_EXE_kstart-updater"))
-        .arg("--job")
+    let outcome = std::process::Command::new(&worker)
+        .current_dir(&target)
+        .arg("--update-job")
         .arg(&fixture)
         .output()
         .unwrap();
@@ -49,8 +52,9 @@ fn standalone_updater_reports_failure_without_touching_installation() {
     );
     job.protocol_version += 1;
     write_json(&fixture.join("job.json"), &job).unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_kstart-updater"))
-        .arg("--job")
+    let result = std::process::Command::new(&worker)
+        .current_dir(&target)
+        .arg("--update-job")
         .arg(&fixture)
         .output()
         .unwrap();
@@ -58,8 +62,9 @@ fn standalone_updater_reports_failure_without_touching_installation() {
     let status: Status = read_json(&fixture.join("status.json")).unwrap();
     assert!(status.message.contains("协议版本不一致"));
     std::fs::write(fixture.join("job.json"), b"{invalid").unwrap();
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_kstart-updater"))
-        .arg("--job")
+    let result = std::process::Command::new(&worker)
+        .current_dir(&target)
+        .arg("--update-job")
         .arg(&fixture)
         .output()
         .unwrap();
@@ -67,6 +72,8 @@ fn standalone_updater_reports_failure_without_touching_installation() {
     let status: Status = read_json(&fixture.join("status.json")).unwrap();
     assert!(status.message.contains("任务格式错误"));
     assert!(!fixture.join("update.zip").exists());
+    assert!(!target.join("user").exists());
+    assert!(!fixture.join("backup").exists());
     let root = std::fs::canonicalize(std::env::temp_dir()).unwrap();
     assert!(fixture.starts_with(&root) && fixture != root);
     std::fs::remove_dir_all(&fixture).unwrap();

@@ -1099,3 +1099,74 @@ fn deleting_last_column_confirms_and_keeps_original_files_when_requested() {
     assert!(!base.join("user/icons").exists());assert!(!base.join("user/icon-cache").exists());
     APP_STATE.with(|cell|{cell.try_borrow_mut().unwrap().take();});
 }
+
+#[test]
+fn main_menu_update_and_tooltip_defaults_when_requested() {
+    let Some(base) = std::env::var_os("KSTART_MENU_UPDATE_UI_BASE") else { return; };
+    let base = PathBuf::from(base);
+    assert!(!base.join("user/config.ini").exists());
+    let mut app = AppState::new(base.clone(), ActivePopupMenu::None).unwrap();
+    assert_eq!(app.user_cfg.advanced.number(Setting::Tooltips), 0);
+    for selected in [1, 2] {
+        let mut saved = app.user_cfg.clone();
+        saved.advanced.set(Setting::Tooltips, selected.to_string());
+        saved.try_save(&base).unwrap();
+        assert_eq!(UserConfig::load(&base).advanced.number(Setting::Tooltips), selected);
+    }
+    app.user_cfg.advanced.set(Setting::Tooltips, "0".into());
+    app.user_cfg.startup_lock = false;
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = Some(app));
+    unsafe {
+        let instance = GetModuleHandleW(ptr::null());
+        let class = to_wide("KStartMenuUpdateRegression");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(main_wnd_proc), hInstance: instance,
+            lpszClassName: class.as_ptr(), ..std::mem::zeroed() });
+        let native = to_wide(NATIVE_MODAL_CLASS_NAME);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(native_modal_wnd_proc), hInstance: instance,
+            lpszClassName: native.as_ptr(), ..std::mem::zeroed() });
+        popup::register(instance);
+        let main = CreateWindowExW(0, class.as_ptr(), ptr::null(), WS_POPUP,
+            100, 100, 446, 680, 0, 0, instance, ptr::null());
+        assert_ne!(main, 0);
+        APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().main_hwnd = main);
+        ShowWindow(main, SW_SHOWNOACTIVATE);
+        show_centered_modal(ActiveModal::About);
+        let about = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+        assert_ne!(about, 0);
+        let update_class = to_wide("KStartUpdateDialogClass");
+        assert_eq!(FindWindowW(update_class.as_ptr(), ptr::null()), 0, "不能操作用户已打开的升级窗口");
+        let items = build_popup_menu_items(false, false, false, true, true);
+        let index = items.iter().position(|item| item.action == MenuAction::CheckUpdates).unwrap();
+        assert_eq!(items[index].label, "检查升级(&U)");
+        assert_eq!(items[index + 1].action, MenuAction::AboutApp);
+        let mut update = 0;
+        for round in 0..2 {
+            APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().popup_menu = ActivePopupMenu::MainMenu);
+            popup::sync(main);
+            unsafe extern "system" fn find_popup(hwnd: HWND, value: LPARAM) -> i32 {
+                if popup::is_popup_window(hwnd) { *(value as *mut HWND) = hwnd; return 0; }
+                1
+            }
+            let mut menu = 0;
+            EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Some(find_popup), &mut menu as *mut HWND as LPARAM);
+            assert_ne!(menu, 0);
+            assert_paint_settles(menu, "新增检查升级的主菜单");
+            if round == 0 { capture_full(menu, &base.join("menu-update.png")); }
+            let position = (10usize | (((2 + index as i32 * 24) as usize) << 16)) as isize;
+            SendMessageW(menu, WM_LBUTTONUP, 0, position);
+            let opened = FindWindowW(update_class.as_ptr(), ptr::null());
+            assert_ne!(opened, 0, "菜单必须打开升级弹窗");
+            if round == 1 { assert_eq!(opened, update, "重复入口必须复用窗口"); }
+            update = opened;
+            assert_ne!(IsWindow(about), 0);
+            assert!(APP_STATE.with(|cell| matches!(cell.try_borrow().unwrap().as_ref().unwrap().modal, ActiveModal::About)));
+        }
+        assert_paint_settles(update, "主菜单打开的升级窗口");
+        capture_full(update, &base.join("menu-update-dialog.png"));
+        SendMessageW(update, WM_CLOSE, 0, 0);
+        assert_ne!(IsWindow(about), 0);
+        SendMessageW(about, WM_CLOSE, 0, 0);
+        DestroyWindow(main);
+    }
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
+}

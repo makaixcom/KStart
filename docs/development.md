@@ -12,7 +12,7 @@ cd KStart
 cargo build --locked --release
 ```
 
-产物为 `target/release/kstart.exe` 和 `target/release/kstart-updater.exe`。在项目根目录运行主程序，发布时将两个 EXE 与 `skin/`、`assets/`、`icons/` 一起复制；不能遗漏独立升级程序。`cargo run` 默认运行主程序。
+产物为 `target/release/kstart.exe`。在项目根目录运行主程序，发布时将该 EXE 与 `skin/`、`assets/`、`icons/` 一起复制。`cargo run` 默认运行主程序。
 
 ```powershell
 cargo test --locked
@@ -52,12 +52,14 @@ Release 正文由 [更新说明脚本](../scripts/generate-release-notes.ps1) �
 
 “高级选项 → 其他”提供“检查升级”设置，位于“KStart 的快捷方式”前。两个选项默认关闭，点击“确定”后保存到 `user/config.ini` 的 `[Advanced]`：`check_updates` 控制启动时后台检查；`auto_install_updates` 控制发现新版本后安静下载、校验、替换并重启。安静升级需同时启用启动检查。仅开启自动检查时，发现新版才展示升级描述；无更新或联网失败不弹窗。手动检查仍展示升级窗口并由用户开始升级。锁定且禁止退出时暂不自动安装。
 
-在“关于本软件”中点击“检查升级”，查看 GitHub 最新正式 Release 的版本和更新说明，再点击“开始升级”。主程序显示说明和真实下载进度，独立的 Rust 原生程序 `kstart-updater.exe` 负责流式下载 Windows x64 ZIP、SHA256 校验、安全解压、备份、文件替换和重启；运行时不使用 PowerShell、批处理或命令解释器。主程序只在更新包准备成功后才退出；升级程序持有主程序进程句柄，确认退出后再安装。
+在“关于本软件”中点击“检查升级”，查看 GitHub 最新正式 Release 的版本和更新说明，再点击“开始升级”。主程序显示说明和真实下载进度，`kstart.exe` 的临时副本以 `--update-job` 模式负责流式下载 Windows x64 ZIP、SHA256 校验、安全解压、文件替换和重启；运行时不使用 PowerShell、批处理或命令解释器。主程序只在更新包准备成功后才退出；升级程序持有主程序进程句柄，确认退出后再安装。
 
-升级程序先复制到系统临时目录运行，因此安装目录中的主程序和升级程序都能更新。每个文件使用同目录临时文件改名完成替换，安装或重启失败时按逆序恢复；`user/` 数据不参与替换。旧文件、事务清单和错误日志保留在系统临时目录的 `kstart-update-*` 中。安装目录需要可写，网络请求使用系统 WinHTTP、代理和证书校验。发行包必须包含两个 EXE；缺少独立升级程序时会提示完整解压新版发行包。
+主程序将自身复制到系统临时目录，以升级模式运行；该模式在读取用户配置、创建窗口、注册热键及同步开机启动项之前处理并退出。发行包只有一个 EXE。每个文件使用同目录临时文件改名完成替换，不备份旧文件、不生成事务清单、不回滚；覆盖或重启失败时报告具体原因，已经替换的文件保持新版，可手动重新解压完整发行包修复。`user/` 数据不参与替换。任务记录和错误日志保留在系统临时目录的 `kstart-update-*` 中。安装目录需要可写，网络请求使用系统 WinHTTP、代理和证书校验。安装前检查同路径多实例占用，成功覆盖后移除安装目录中的历史 `kstart-updater.exe`。
+
+0.3.14 及更早的升级器要求发行包包含独立升级程序，不能直接安装新的单 EXE 包。首次迁移需完整退出所有实例，手动解压覆盖并删除旧升级器，此后使用单程序自升级。
 
 版本号由 `Cargo.toml` 的 `package.version` 在编译时内置，无需另存配置。发布只需修改这个版本号并提交推送到默认分支，自动生成同名无 `v` 标签。打包脚本会检查标签与源码版本一致。Release 应携带 `KStart-0.3.4-windows-x64.zip`、同名 `.zip.sha256` 和 `version.json`，现有发布工作流会生成这些文件。生成版本文件前会核对 ZIP、校验文件与版本；版本文件中的升级描述与 Release 正文使用完全相同的更新说明。
 
 客户端读取固定地址 `https://github.com/makaixcom/KStart/releases/latest/download/version.json`，不查询 GitHub Releases API。版本文件包含 `version`、`notes`、`download_url`、`sha256` 和 `release_url`。窗口展示当前版本、最新版本和可滚动、可选择复制的完整升级描述，并提供查看 Release 页面入口；只在远端三段数字版本更高时启用“开始升级”。草稿和预发布不参与，历史带 `v` 的版本仍兼容识别。网络失败、文件缺失、JSON 或字段无效会明确报错，不会误报已是最新版本。首次发布带此功能的正式版前，固定地址尚无版本文件时需要手动下载。
 
-原生升级引擎和独立进程验证：`cargo test --offline --all-targets -- --test-threads=1`，覆盖短路径、中文路径、ZIP 越界、用户数据保护、文件占用、SHA256、并发升级锁和失败恢复；版本文件与附件一致性验证：`pwsh -File scripts/test-version-metadata.ps1`；自动发布规则验证：`pwsh -File scripts/test-release-version.ps1`。`scripts/` 中保留的是 GitHub Actions 构建发布工具，不随程序运行。原生升级窗口回归：设置 `KSTART_UPDATE_UI=1` 后运行 `cargo test --offline --bin kstart update::tests -- --test-threads=1`，覆盖长中文描述、版本比较、失败状态、消息循环及窗口缩放。可设置 `KSTART_UPDATE_SHOT` 为截图输出绝对路径。
+原生升级引擎和独立进程验证：`cargo test --offline --all-targets -- --test-threads=1`，覆盖短路径、中文路径、ZIP 越界、用户数据保护、文件占用、SHA256、并发升级锁、覆盖失败不回滚和重启失败不回滚；版本文件与附件一致性验证：`pwsh -File scripts/test-version-metadata.ps1`；自动发布规则验证：`pwsh -File scripts/test-release-version.ps1`。`scripts/` 中保留的是 GitHub Actions 构建发布工具，不随程序运行。原生升级窗口回归：设置 `KSTART_UPDATE_UI=1` 后运行 `cargo test --offline --bin kstart update::tests -- --test-threads=1`，覆盖长中文描述、版本比较、失败状态、消息循环及窗口缩放。可设置 `KSTART_UPDATE_SHOT` 为截图输出绝对路径。

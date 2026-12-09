@@ -1,4 +1,4 @@
-//! 升级元数据、进程间协议及事务。运行时不调用命令解释器。
+//! 升级元数据、进程间协议及文件替换。运行时不调用命令解释器。
 mod install;
 mod network;
 mod process;
@@ -12,6 +12,7 @@ use std::{
 
 pub const METADATA_URL: &str =
     "https://github.com/makaixcom/KStart/releases/latest/download/version.json";
+// 仅用于兼容旧发行包和移除安装目录中的历史升级器。
 pub const UPDATER_NAME: &str = "kstart-updater.exe";
 pub const PROTOCOL_VERSION: u32 = 1;
 pub type Result<T> = std::result::Result<T, String>;

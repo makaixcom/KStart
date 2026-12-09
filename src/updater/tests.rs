@@ -34,10 +34,6 @@ impl Fixture {
         let zip = self.archive(&[
             ("KStart-9.0.0-windows-x64/kstart.exe", b"new-program"),
             (
-                "KStart-9.0.0-windows-x64/kstart-updater.exe",
-                b"new-updater",
-            ),
-            (
                 "KStart-9.0.0-windows-x64/assets/中文 资源.txt",
                 b"new-resource",
             ),
@@ -61,20 +57,13 @@ impl Drop for Fixture {
     }
 }
 #[test]
-fn replaces_both_programs_and_resources_preserves_user_data() {
+fn replaces_program_and_resources_without_backup_preserves_user_data() {
     let fixture = Fixture::new();
     let package = fixture.package();
     let target = fixture.target();
-    install_files(
-        &package,
-        &target,
-        "kstart.exe",
-        &fixture.0.join("backup"),
-        || Ok(()),
-    )
-    .unwrap();
+    install_files(&package, &target, "kstart.exe", || Ok(())).unwrap();
     assert_eq!(fs::read(target.join("kstart.exe")).unwrap(), b"new-program");
-    assert_eq!(fs::read(target.join(UPDATER_NAME)).unwrap(), b"new-updater");
+    assert!(!target.join(UPDATER_NAME).exists());
     assert_eq!(
         fs::read(target.join("assets/中文 资源.txt")).unwrap(),
         b"new-resource"
@@ -83,56 +72,70 @@ fn replaces_both_programs_and_resources_preserves_user_data() {
         fs::read(target.join("user/config.ini")).unwrap(),
         b"keep-settings"
     );
-    assert_eq!(
-        fs::read(fixture.0.join("backup/kstart.exe")).unwrap(),
-        b"old-program"
-    );
+    assert!(!fixture.0.join("backup").exists());
 }
 #[test]
-fn restart_failure_restores_all_files_and_removes_new_files() {
+fn legacy_package_updater_is_not_installed() {
+    let fixture = Fixture::new();
+    let archive = fixture.archive(&[
+        ("KStart-9.0.0-windows-x64/kstart.exe", b"new-program"),
+        (
+            "KStart-9.0.0-windows-x64/kstart-updater.exe",
+            b"legacy-updater",
+        ),
+    ]);
+    let package = extract_package(&archive, &fixture.0.join("unpack"), "9.0.0").unwrap();
+    let target = fixture.target();
+    install_files(&package, &target, "kstart.exe", || Ok(())).unwrap();
+    assert!(!target.join(UPDATER_NAME).exists());
+    assert_eq!(fs::read(target.join("kstart.exe")).unwrap(), b"new-program");
+}
+
+#[test]
+fn restart_failure_leaves_updated_files_without_rollback() {
     let fixture = Fixture::new();
     let package = fixture.package();
     let target = fixture.target();
-    let error = install_files(
-        &package,
-        &target,
-        "kstart.exe",
-        &fixture.0.join("backup"),
-        || Err("模拟重启失败".into()),
-    )
+    let error = install_files(&package, &target, "kstart.exe", || {
+        Err("模拟重启失败".into())
+    })
     .unwrap_err();
-    assert!(error.contains("已恢复旧文件"));
-    assert_eq!(fs::read(target.join("kstart.exe")).unwrap(), b"old-program");
-    assert_eq!(fs::read(target.join(UPDATER_NAME)).unwrap(), b"old-updater");
-    assert!(!target.join("assets/中文 资源.txt").exists());
+    assert!(error.contains("模拟重启失败"));
+    assert_eq!(fs::read(target.join("kstart.exe")).unwrap(), b"new-program");
+    assert!(!target.join(UPDATER_NAME).exists());
+    assert_eq!(
+        fs::read(target.join("assets/中文 资源.txt")).unwrap(),
+        b"new-resource"
+    );
+    assert!(!fixture.0.join("backup").exists());
     assert_eq!(
         fs::read(target.join("user/config.ini")).unwrap(),
         b"keep-settings"
     );
 }
 #[test]
-fn locked_file_does_not_leave_partial_update() {
+fn locked_file_stops_install_without_reverting_previous_replacements() {
     use std::os::windows::fs::OpenOptionsExt;
     let fixture = Fixture::new();
     let package = fixture.package();
     let target = fixture.target();
-    // 允许读取以完成备份，但不允许删除/替换，从而覆盖安装中途失败的恢复路径。
+    // 栏目资源先被替换，主程序持续占用时停止；已替换的文件保持新版。
     let _lock = fs::OpenOptions::new()
         .read(true)
         .share_mode(1)
         .open(target.join("kstart.exe"))
         .unwrap();
-    let result = install_files(
-        &package,
-        &target,
-        "kstart.exe",
-        &fixture.0.join("backup"),
-        || panic!("文件占用时不应重启"),
-    );
+    let result = install_files(&package, &target, "kstart.exe", || {
+        panic!("文件占用时不应重启")
+    });
     assert!(result.is_err());
     assert_eq!(fs::read(target.join("kstart.exe")).unwrap(), b"old-program");
     assert_eq!(fs::read(target.join(UPDATER_NAME)).unwrap(), b"old-updater");
-    assert!(!target.join("assets/中文 资源.txt").exists());
+    assert_eq!(
+        fs::read(target.join("assets/中文 资源.txt")).unwrap(),
+        b"new-resource"
+    );
+    assert!(!fixture.0.join("backup").exists());
 }
 
 #[test]
@@ -150,14 +153,7 @@ fn temporary_executable_lock_is_retried_until_released() {
         std::thread::sleep(std::time::Duration::from_millis(250));
         drop(lock);
     });
-    install_files(
-        &package,
-        &target,
-        "kstart.exe",
-        &fixture.0.join("backup"),
-        || Ok(()),
-    )
-    .unwrap();
+    install_files(&package, &target, "kstart.exe", || Ok(())).unwrap();
     release.join().unwrap();
     assert_eq!(fs::read(target.join("kstart.exe")).unwrap(), b"new-program");
 }
@@ -212,7 +208,7 @@ fn actual_release_package_when_requested() {
     let package =
         extract_package(&archive, &fixture.0.join("actual-unpack"), &release.version).unwrap();
     assert!(package.root.join("kstart.exe").is_file());
-    assert!(package.root.join(UPDATER_NAME).is_file());
+    assert!(!package.root.join(UPDATER_NAME).exists());
     assert!(package.files.len() > 2);
     assert!(!package.root.join("user").exists());
 }
@@ -248,14 +244,7 @@ fn short_path_source_and_target_use_path_components() {
     };
     // 统一源目录后只用 Path::join/strip_prefix，不依赖字符串长度。
     package.root = fs::canonicalize(short(&package.root)).unwrap();
-    install_files(
-        &package,
-        &short(&target),
-        "kstart.exe",
-        &fixture.0.join("backup"),
-        || Ok(()),
-    )
-    .unwrap();
+    install_files(&package, &short(&target), "kstart.exe", || Ok(())).unwrap();
     assert_eq!(fs::read(target.join("kstart.exe")).unwrap(), b"new-program");
     assert!(!target.join("windows-x64").exists());
 }

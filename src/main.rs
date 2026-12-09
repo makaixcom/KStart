@@ -2532,6 +2532,7 @@ unsafe extern "system" fn main_wnd_proc(
             let mut plugin_to_launch = None;
             let mut shortcut_to_launch = None;
             let mut close_requested = false;
+            let mut check_updates_requested = false;
             let mut minimize_requested = false;
             let mut confirm_delete = None;
 
@@ -2751,7 +2752,10 @@ unsafe extern "system" fn main_wnd_proc(
                                 HitTarget::PopupMenuItem(menu_idx) => {
                                     let was_topmost = app.user_cfg.always_on_top;
                                     let Some(action) = main_menu_action(app, menu_idx) else { return; };
-                                    if action == MenuAction::ExitApp {
+                                    if action == MenuAction::CheckUpdates {
+                                        app.popup_menu = ActivePopupMenu::None;
+                                        check_updates_requested = true;
+                                    } else if action == MenuAction::ExitApp {
                                         app.popup_menu = ActivePopupMenu::None;
                                         close_requested = true;
                                     } else {
@@ -2832,6 +2836,7 @@ unsafe extern "system" fn main_wnd_proc(
                     InvalidateRect(hwnd, ptr::null(), 0);
                 }
             }
+            if check_updates_requested { update::show(hwnd); }
             if close_requested { request_main_close(hwnd, from_popup); }
             if minimize_requested { advanced_window::minimize_main(hwnd); }
             if let Some(path) = plugin_to_launch {
@@ -4489,6 +4494,20 @@ fn locate_base_dir() -> PathBuf {
 }
 
 fn main() {
+    // 必须在配置、窗口、热键及开机启动初始化之前处理临时副本的升级任务。
+    let update_args: Vec<_> = env::args_os().collect();
+    if update_args.get(1).is_some_and(|arg| arg == "--update-job") {
+        if update_args.len() != 3 {
+            eprintln!("升级模式参数无效");
+            std::process::exit(1);
+        }
+        if let Err(error) = kstart::updater::execute_job(Path::new(&update_args[2])) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let args: Vec<String> = env::args().collect();
     let base_dir = args.windows(2).find(|pair| pair[0] == "--base-dir")
         .map(|pair| PathBuf::from(&pair[1])).unwrap_or_else(locate_base_dir);

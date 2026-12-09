@@ -76,6 +76,12 @@ cargo test --offline search_hotkey_preserves_main_visibility_when_requested -- -
 
 此回归会实际创建窗口并运行消息循环：检查隐藏、最小化及正常主窗口下打开搜索；重复快捷键复用搜索，保留关键词、结果、选中项和最大化状态；切换关于窗口再唤回搜索；关闭搜索不误触发悬停激活；重放三轮鼠标坐标，检查贴边区域收起和展开并导出 `search-shots/` 画面；通过结果启动一个会自动关闭的隔离测试软件，检查前台焦点。贴边使用坐标重放，不能据此宣称已验证物理鼠标持续操作或快捷键真实按键体验。
 
-### 独立升级文件替换回归
+### 单程序升级文件替换回归
 
-运行 `cargo test --offline --lib -- --test-threads=1`，检查同路径另一实例的检测、忽略发起升级实例及退出后解除占用；检查短暂文件锁释放后继续安装、持续占用时回滚、重启失败时回滚与用户数据保持。升级前和准备完成时均检查其他实例，发起实例退出后再次检查，发现占用须报告 PID；原子替换仅对 Windows 错误 5、32、33 限时重试，失败应报告目标文件路径。
+运行 `cargo test --offline --lib -- --test-threads=1`，检查同路径另一实例的检测、忽略发起升级实例及退出后解除占用；检查短暂文件锁释放后继续安装、持续占用时停止但不回滚、重启失败不回滚、旧升级器移除与用户数据保持。升级前和准备完成时均检查其他实例，发起实例退出后再次检查，发现占用须报告 PID；原子替换仅对 Windows 错误 5、32、33 限时重试，失败应报告目标文件路径。
+
+运行 `cargo test --offline --test updater_process -- --test-threads=1`，验证同一主程序的临时副本通过 `--update-job` 进入升级模式，错误任务不会初始化主界面或生成用户配置。打包后启用 `KSTART_PACKAGE_FIXTURE` 执行真实发行包回归，确认只有主程序且不含旧升级器及 `user/`。
+
+### 主菜单检查升级与默认提示条回归
+
+设置 `KSTART_MENU_UPDATE_UI_BASE` 为含公共资源且没有 `user/config.ini` 的隔离目录，运行 `cargo test --offline --bin kstart main_menu_update_and_tooltip_defaults_when_requested -- --nocapture --test-threads=1`。检查缺省简单提示条、已有标准及不显示选择重载保持、检查升级位于关于之前、菜单消息点击打开并复用升级弹窗、关于窗口共存和关闭；查看 `menu-update.png` 与 `menu-update-dialog.png`。此回归使用真实窗口消息，不代表物理鼠标实测。

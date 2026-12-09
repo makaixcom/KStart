@@ -234,7 +234,7 @@ pub const FIELDS: [&[Field]; 6] = [
         field!(
             Tooltips,
             "提示条",
-            FieldKind::Choice(&["简单提示条", "标准提示条", "不显示"], 2)
+            FieldKind::Choice(&["简单提示条", "标准提示条", "不显示"], 0)
         ),
         check!(Scrollbar, "滚动条模式"),
         check!(HideSearchButton, "隐藏搜索按钮"),
@@ -560,6 +560,7 @@ mod tests {
         }
         assert!(empty.enabled(Key::Horizontal));
         assert_eq!(empty.number(Key::TrayVisibility), 0);
+        assert_eq!(empty.number(Key::Tooltips), 0);
         let mut clicks = AdvancedSettings::default();
         clicks.set(Key::DoubleClick, "1".into());
         assert!(!clicks.launch_on_click(false));
