@@ -42,7 +42,7 @@ pub fn close_all() {
     for hwnd in windows {
         unsafe {
             if IsWindow(hwnd) != 0 {
-                DestroyWindow(hwnd);
+                crate::dialog_lifecycle::destroy(hwnd);
             }
         }
     }
@@ -357,18 +357,18 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
                 .get()
                 .is_some_and(|deadline| Instant::now() >= deadline)
             {
-                DestroyWindow(hwnd);
+                crate::dialog_lifecycle::destroy(hwnd);
             } else {
                 status(hwnd, state);
             }
             1
         }
         WM_COMMAND if matches!(wp as u16 as i32, IDOK | IDCANCEL) => {
-            DestroyWindow(hwnd);
+            crate::dialog_lifecycle::destroy(hwnd);
             1
         }
         WM_CLOSE => {
-            DestroyWindow(hwnd);
+            crate::dialog_lifecycle::destroy(hwnd);
             1
         }
         WM_CTLCOLORDLG | WM_CTLCOLORSTATIC => {

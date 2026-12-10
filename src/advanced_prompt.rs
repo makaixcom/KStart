@@ -20,7 +20,7 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DialogBoxIndirectParamW, EndDialog, GetClientRect, GetDlgItem, GetWindowLongPtrW, SendMessageW,
+    EndDialog, GetClientRect, GetDlgItem, GetWindowLongPtrW, SendMessageW,
     SetWindowLongPtrW, BS_DEFPUSHBUTTON, CBN_SELCHANGE, CBS_DROPDOWNLIST, CB_ADDSTRING,
     CB_FINDSTRINGEXACT, CB_GETCURSEL, CB_SETCURSEL, DS_CENTER, ES_AUTOHSCROLL, ES_PASSWORD,
     GWLP_USERDATA, IDCANCEL, IDOK, LBN_SELCHANGE, LBS_NOTIFY, LB_ADDSTRING, LB_GETCURSEL,
@@ -110,7 +110,7 @@ unsafe fn show(owner: HWND, title: &str, (w, h): (u16, u16), prompt: &mut Prompt
     ];
     template.extend(to_wide(title));
     let instance: HINSTANCE = GetModuleHandleW(ptr::null());
-    DialogBoxIndirectParamW(
+    crate::dialog_lifecycle::show_modal(
         instance,
         template.as_ptr().cast(),
         owner,
@@ -392,8 +392,13 @@ unsafe extern "system" fn wnd_proc(
             populate(hwnd, state);
         }
         crate::dialog_layout::install(hwnd, false);
+        #[cfg(test)]
+        crate::dialog_tests::arm(hwnd);
         return 1;
     }
+    #[cfg(test)]
+    if message == windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER
+        && crate::dialog_tests::step(hwnd, wparam) { return 1; }
     if message != WM_COMMAND {
         let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Prompt;
         if let Some((state, footer)) = state

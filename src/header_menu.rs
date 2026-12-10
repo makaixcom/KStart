@@ -420,7 +420,7 @@ unsafe fn show(owner: HWND, title: &str, size: (u16, u16), prompt: &mut Prompt) 
         0,
     ];
     template.extend(to_wide(title));
-    DialogBoxIndirectParamW(
+    crate::dialog_lifecycle::show_modal(
         GetModuleHandleW(ptr::null()),
         template.as_ptr().cast(),
         owner,

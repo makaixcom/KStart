@@ -324,7 +324,7 @@ fn category_manager_docking_and_rename_when_requested() {
         let manager = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
         assert_ne!(manager, 0);
         for cycle in 0..3 {
-            advanced_window::tick_at(main, POINT { x: work.left + 20, y: work.top + 80 });
+            for _ in 0..2 { advanced_window::tick_at(main, POINT { x: work.left + 20, y: work.top + 80 }); }
             for _ in 0..2 {
                 advanced_window::tick_at(main, POINT { x: work.right - 10, y: work.bottom - 10 });
             }
@@ -1169,4 +1169,224 @@ fn main_menu_update_and_tooltip_defaults_when_requested() {
         DestroyWindow(main);
     }
     APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
+}
+
+#[test]
+fn all_dialogs_close_without_activating_main_when_requested() {
+    let Some(base) = std::env::var_os("KSTART_DIALOG_CLOSE_UI_BASE") else { return; };
+    let base = PathBuf::from(base);
+    fs::create_dir_all(base.join("dialog-close-shots")).unwrap();
+    let mut app = AppState::new(base.clone(), ActivePopupMenu::None).unwrap();
+    app.user_cfg.startup_lock = false;
+    app.user_cfg.advanced.set(Setting::FocusOnHover, "1".into());
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = Some(app));
+    enable(true);
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_LINK_CLASS });
+        let instance = GetModuleHandleW(ptr::null());
+        let class = to_wide("KStartAllDialogsCloseRegression");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(main_wnd_proc), hInstance: instance,
+            lpszClassName: class.as_ptr(), ..std::mem::zeroed() });
+        let main = CreateWindowExW(0, class.as_ptr(), ptr::null(), WS_POPUP,
+            40, 60, 350, 500, 0, 0, instance, ptr::null());
+        APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().main_hwnd = main);
+        for name in ["system", "web", "hotkeys", "schedule", "column", "rename", "fonts", "spacing", "view", "file", "folder"] {
+            for state in ["expanded", "hidden", "minimized", "disabled", "docked"] {
+                for command in [IDCANCEL, 0] {
+                    prepare_close_state(main, state);
+                    let before = close_main_snapshot(main);
+                    let shot = base.join(format!("dialog-close-shots/{name}-{command}.png"));
+                    queue(move |hwnd| {
+                        foreground_for_close_test(hwnd);
+                        if state == "expanded" {
+                            assert_paint_settles(hwnd, name);
+                            capture_full(hwnd, &shot);
+                        }
+                        if command == 0 { PostMessageW(hwnd, WM_CLOSE, 0, 0); }
+                        else { PostMessageW(hwnd, WM_COMMAND, command as usize, 0); }
+                    });
+                    let timer = if matches!(name, "file" | "folder") {
+                        SetTimer(0, 0, 40, Some(step_system_dialog))
+                    } else { 0 };
+                    match name {
+                        "file" => { assert!(pick_file_dialog(main, "选择文件焦点回归", &[("所有文件", "*.*")]).is_none()); }
+                        "folder" => { assert!(pick_folder_dialog(main, "选择目录焦点回归").is_none()); }
+                        "system" => hotkey_dialog::add_system_shortcuts(main, 0, 0),
+                        "web" => { assert!(web_link_dialog::show(main, base.clone()).is_none()); }
+                        "hotkeys" => hotkey_dialog::open(None),
+                        "schedule" => schedule_dialog::open(None),
+                        "column" => column_dialog::create_column(main, 0),
+                        "rename" => column_dialog::open(main, 0, 0, column_dialog::Action::Rename),
+                        "fonts" => { advanced_prompt::fonts(main, &UserConfig::default().advanced.fonts); }
+                        "spacing" => { advanced_prompt::spacing(main, [0; 5]); }
+                        "view" => header_menu::run_column(main, 0, 0, header_menu::ColumnAction::SpecificView),
+                        _ => unreachable!(),
+                    }
+                    if timer != 0 { KillTimer(0, timer); }
+                    assert!(STEPS.with(|steps| steps.borrow().is_empty()), "{name}: 弹窗必须实际打开");
+                    assert_ne!(GetForegroundWindow(), main, "{name}/{command}: 关闭不能激活主窗口");
+                    assert_eq!(close_main_snapshot(main), before, "{name}/{state}: 主窗口状态保持");
+                    advanced_window::tick(main);
+                    assert_ne!(GetForegroundWindow(), main, "{name}: 关闭后鼠标采样不能抢焦点");
+                    eprintln!("{name}/{state}/{command}: 关闭保持主窗口状态");
+                }
+            }
+        }
+        let native = to_wide(NATIVE_MODAL_CLASS_NAME);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(native_modal_wnd_proc), hInstance: instance,
+            lpszClassName: native.as_ptr(), ..std::mem::zeroed() });
+        let modal = to_wide(MODAL_CLASS_NAME);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(modal_wnd_proc), hInstance: instance,
+            lpszClassName: modal.as_ptr(), ..std::mem::zeroed() });
+        enable(false);
+        for name in ["about", "advanced", "skins", "categories", "columns", "recent", "shortcut", "search", "update", "reminder"] {
+            for state in ["expanded", "hidden", "minimized", "disabled", "docked"] {
+                for command in [IDCANCEL, 0] {
+                    prepare_close_state(main, "expanded");
+                    let settings = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().user_cfg.advanced.clone());
+                    let hwnd = match name {
+                        "update" => {
+                            update::create_window(main, false, false, false);
+                            FindWindowW(to_wide("KStartUpdateDialogClass").as_ptr(), ptr::null())
+                        }
+                        "reminder" => schedule_reminder::show(main, &base, "关闭焦点回归", "提醒关闭后主窗口保持原状态", schedule::ReminderOptions::default()).unwrap(),
+                        _ => {
+                            let modal = match name {
+                                "about" => ActiveModal::About,
+                                "advanced" => ActiveModal::Advanced(settings),
+                                "skins" => ActiveModal::SkinManager,
+                                "categories" => ActiveModal::CategoryManager { selected_idx: 0, renaming: false, rename_buf: String::new() },
+                                "columns" => ActiveModal::ColumnSort { selected_idx: 0, dragging_idx: None },
+                                "recent" => ActiveModal::RecentSettings,
+                                "shortcut" => APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().make_edit_shortcut_modal(0, 0, 0).unwrap()),
+                                "search" => ActiveModal::Search(SearchDialogState::new("测试草稿".into())),
+                                _ => unreachable!(),
+                            };
+                            show_centered_modal(modal);
+                            APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd)
+                        }
+                    };
+                    assert_ne!(hwnd, 0);
+                    prepare_close_state(main, state);
+                    let before = close_main_snapshot(main);
+                    foreground_for_close_test(hwnd);
+                    if state == "expanded" {
+                        assert_paint_settles(hwnd, name);
+                        capture_full(hwnd, &base.join(format!("dialog-close-shots/{name}-{command}.png")));
+                    }
+                    if command == 0 { SendMessageW(hwnd, WM_CLOSE, 0, 0); }
+                    else { SendMessageW(hwnd, WM_COMMAND, command as usize, 0); }
+                    assert_eq!(IsWindow(hwnd), 0, "{name}: 窗口必须关闭");
+                    assert_ne!(GetForegroundWindow(), main, "{name}/{state}: 关闭不能激活主窗口");
+                    assert_eq!(close_main_snapshot(main), before, "{name}/{state}: 主窗口状态保持");
+                    advanced_window::tick(main);
+                    assert_ne!(GetForegroundWindow(), main, "{name}: 关闭后采样不能抢焦点");
+                    eprintln!("{name}/{state}/{command}: 关闭保持主窗口状态");
+                }
+            }
+        }
+        enable(true);
+        // 已有独立窗口保持，子编辑器只恢复原父窗口和未提交草稿。
+        prepare_close_state(main, "expanded");
+        show_centered_modal(ActiveModal::About);
+        let about = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+        let editor = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().make_edit_shortcut_modal(0, 0, 0).unwrap());
+        show_centered_modal(editor);
+        let parent = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+        native_dialogs::set_ctrl_text(parent, native_dialogs::ID_EDIT_TITLE, "保留未提交草稿");
+        for name in ["system", "web", "rename"] {
+            for command in [IDCANCEL, 0, IDOK] {
+                // 系统选择必须实际选中一项；此处确认路径用名称编辑框检查。
+                if command == IDOK && name != "rename" { continue; }
+                queue(move |hwnd| {
+                    foreground_for_close_test(hwnd);
+                    assert_eq!(windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(parent), 0);
+                    if command == 0 { PostMessageW(hwnd, WM_CLOSE, 0, 0); }
+                    else { PostMessageW(hwnd, WM_COMMAND, command as usize, 0); }
+                });
+                match name {
+                    "system" => { assert!(hotkey_dialog::choose_system(parent).is_none()); }
+                    "web" => { assert!(web_link_dialog::show(parent, base.clone()).is_none()); }
+                    "rename" => { assert_eq!(column_dialog::rename(parent, "子编辑器", "原名".into()), (command == IDOK).then(|| "原名".into())); }
+                    _ => unreachable!(),
+                }
+                assert_ne!(windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(parent), 0);
+                assert_eq!(GetForegroundWindow(), parent, "{name}: 返回原父编辑器");
+                assert_eq!(native_dialogs::get_ctrl_text(parent, native_dialogs::ID_EDIT_TITLE), "保留未提交草稿");
+                assert_ne!(IsWindow(about), 0);
+            }
+        }
+        capture_full(parent, &base.join("dialog-close-shots/parent-restored.png"));
+        SendMessageW(parent, WM_CLOSE, 0, 0);
+        assert_ne!(IsWindow(about), 0);
+        SendMessageW(about, WM_CLOSE, 0, 0);
+        DestroyWindow(main);
+    }
+    enable(false);
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
+}
+
+/// 使用窗口状态而非屏幕截图验证隐藏、最小化、禁用和贴边裁剪没有被关闭操作改变。
+unsafe fn close_main_snapshot(main: HWND) -> (i32, i32, i32, i32) {
+    let region = CreateRectRgn(0, 0, 0, 0);
+    let mut bounds: RECT = std::mem::zeroed();
+    GetWindowRgn(main, region); GetRgnBox(region, &mut bounds); DeleteObject(region);
+    (IsWindowVisible(main), IsIconic(main), windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(main), bounds.right - bounds.left)
+}
+unsafe fn prepare_close_state(main: HWND, state: &str) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+    EnableWindow(main, 1);
+    advanced_window::restore_docked(main);
+    ShowWindow(main, SW_SHOWNOACTIVATE);
+    let mut work: RECT = std::mem::zeroed();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
+    SetWindowPos(main, 0, work.left, work.top + 40, 350, 500, SWP_NOZORDER | SWP_NOACTIVATE);
+    APP_STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().unwrap();
+        let app = guard.as_mut().unwrap();
+        for (key, value) in [(Setting::AutoHide, "1"), (Setting::HideDelay, "0"), (Setting::ShowDelay, "0"), (Setting::FocusOnHover, "1")] {
+            app.user_cfg.advanced.set(key, value.into());
+        }
+    });
+    match state {
+        "hidden" => { ShowWindow(main, SW_HIDE); }
+        "minimized" => { ShowWindow(main, SW_SHOWMINNOACTIVE); }
+        "disabled" => { EnableWindow(main, 0); }
+        "docked" => {
+            for _ in 0..2 { advanced_window::tick_at(main, POINT { x: work.left + 20, y: work.top + 80 }); }
+            for _ in 0..2 { advanced_window::tick_at(main, POINT { x: work.right - 10, y: work.bottom - 10 }); }
+            let width = close_main_snapshot(main).3;
+            assert!(width > 0 && width <= 3, "验收前必须贴边收起：{width}");
+        }
+        _ => {}
+    }
+}
+unsafe fn foreground_for_close_test(hwnd: HWND) {
+    let thread = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+    let foreground = GetWindowThreadProcessId(GetForegroundWindow(), ptr::null_mut());
+    let attached = foreground != 0 && foreground != thread
+        && windows_sys::Win32::System::Threading::AttachThreadInput(thread, foreground, 1) != 0;
+    SetForegroundWindow(hwnd);
+    if attached { windows_sys::Win32::System::Threading::AttachThreadInput(thread, foreground, 0); }
+    assert_eq!(GetForegroundWindow(), hwnd, "关闭前必须在前台");
+}
+
+/// 系统文件/目录窗口不安装应用的测试定时器，从模态循环的线程定时器驱动关闭。
+unsafe extern "system" fn step_system_dialog(_: HWND, _: u32, timer: usize, _: u32) {
+    unsafe extern "system" fn find(hwnd: HWND, result: LPARAM) -> i32 {
+        let mut class = [0u16; 32];
+        let len = GetClassNameW(hwnd, class.as_mut_ptr(), 32);
+        if IsWindowVisible(hwnd) != 0 && String::from_utf16_lossy(&class[..len.max(0) as usize]) == "#32770" {
+            *(result as *mut HWND) = hwnd;
+            return 0;
+        }
+        1
+    }
+    let mut hwnd = 0;
+    EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Some(find), &mut hwnd as *mut HWND as LPARAM);
+    if hwnd != 0 {
+        KillTimer(0, timer);
+        step(hwnd, TIMER);
+    }
 }

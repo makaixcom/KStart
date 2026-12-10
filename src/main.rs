@@ -44,6 +44,7 @@ mod shortcut_transfer;
 mod shortcut_drag;
 mod external_drop;
 mod dialog_layout;
+mod dialog_lifecycle;
 mod dialog_scrollbars;
 mod plugins;
 mod popup;
@@ -129,7 +130,7 @@ extern "system" {
     fn SHGetPathFromIDListW(pidl: *const core::ffi::c_void, psz_path: *mut u16) -> i32;
 }
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
     GetClientRect, GetDlgItem, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsDialogMessageW,
     IsIconic, IsWindowVisible, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -216,7 +217,11 @@ fn pick_file_dialog(owner: HWND, title: &str, filter_pairs: &[(&str, &str)]) -> 
         ofn.lpstrTitle = title_w.as_ptr();
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
-        if GetOpenFileNameW(&mut ofn) != 0 {
+        let accepted = dialog_lifecycle::with_modal_owner(owner, |owner| {
+            ofn.hwndOwner = owner;
+            GetOpenFileNameW(&mut ofn)
+        });
+        if accepted != 0 {
             let end = file_buf.iter().position(|&c| c == 0).unwrap_or(0);
             if end > 0 {
                 return Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..end])));
@@ -230,7 +235,7 @@ fn pick_file_dialog(owner: HWND, title: &str, filter_pairs: &[(&str, &str)]) -> 
 fn pick_folder_dialog(owner: HWND, title: &str) -> Option<PathBuf> {
     let title_w = to_wide(title);
     unsafe {
-        let bi = BrowseInfoW {
+        let mut bi = BrowseInfoW {
             hwnd_owner: owner,
             pidl_root: ptr::null(),
             psz_display_name: ptr::null_mut(),
@@ -240,7 +245,10 @@ fn pick_folder_dialog(owner: HWND, title: &str) -> Option<PathBuf> {
             l_param: 0,
             i_image: 0,
         };
-        let pidl = SHBrowseForFolderW(&bi);
+        let pidl = dialog_lifecycle::with_modal_owner(owner, |owner| {
+            bi.hwnd_owner = owner;
+            SHBrowseForFolderW(&bi)
+        });
         if pidl.is_null() {
             return None;
         }
@@ -966,14 +974,7 @@ fn close_modal_window() {
     }
     if target_hwnd != 0 {
         unsafe {
-            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
-            // 销毁前台管理窗口时，系统会尝试激活其所属主窗口。
-            // 临时排除主窗口，并同步鼠标位置，避免自动展开或下一轮悬停抢焦点。
-            advanced_window::sync_hover_position(main_hwnd);
-            let main_enabled = main_hwnd != 0 && IsWindowEnabled(main_hwnd) != 0;
-            if main_enabled { EnableWindow(main_hwnd, 0); }
-            DestroyWindow(target_hwnd);
-            if main_enabled { EnableWindow(main_hwnd, 1); }
+            dialog_lifecycle::destroy(target_hwnd);
         }
     }
     if parent_hwnd != 0 {

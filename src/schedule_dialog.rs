@@ -231,7 +231,7 @@ unsafe fn show(
         size,
         preview: RefCell::new(None),
     };
-    let result = DialogBoxIndirectParamW(
+    let result = crate::dialog_lifecycle::show_modal(
         GetModuleHandleW(ptr::null()),
         template.as_ptr().cast(),
         owner,

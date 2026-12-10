@@ -66,6 +66,10 @@ cargo run --offline -- --dump-screenshot $kstartShot
 
 设置 `KSTART_ADVANCED_CLOSE_UI_BASE` 为包含公共资源和隔离 `user/` 的测试目录，运行 `cargo test --offline --bin kstart closing_advanced_does_not_activate_main_when_requested -- --nocapture --test-threads=1`。测试启用悬停激活，检查主窗口展开、贴边收起、隐藏、最小化及预先禁用时，高级设置取消和关闭均不激活主窗口、不保存设置草稿；检查后续鼠标采样、关于窗口共存及子编辑器返回原父窗口，导出 `advanced-close-shots/` 截图。交互使用消息模拟和坐标重放。
 
+### 全部弹窗关闭与父窗口回归
+
+设置 `KSTART_DIALOG_CLOSE_UI_BASE` 为含 `skin/`、`assets/`、`icons/` 的隔离目录，运行 `cargo test --offline --bin kstart all_dialogs_close_without_activating_main_when_requested -- --nocapture --test-threads=1`。实际创建系统功能、超链接、热键、计划任务、栏目、字体、间距、特定视图、系统文件/目录选择、关于、高级设置、皮肤、类别、栏目排序、最近使用、快捷方式、搜索、升级和提醒窗口，检查取消和关闭时主窗口展开、隐藏、最小化、预先禁用、贴边裁剪状态及前台焦点保持，检查随后悬停采样不抢焦点。另检查系统功能、超链接和名称子编辑器返回原父窗口、保留未提交草稿，以及关于窗口共存；名称编辑覆盖确认。截图输出到 `dialog-close-shots/`。交互为窗口消息与坐标重放，不代表物理鼠标实测。
+
 ### 搜索窗口与主窗口共存回归
 
 设置 `KSTART_SEARCH_HOTKEY_UI_BASE` 为包含 `skin/`、`assets/`、`user/` 的隔离目录，运行：

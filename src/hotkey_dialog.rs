@@ -161,7 +161,7 @@ unsafe fn show(owner: HWND, title: &str, size: (i32, i32), dialog: Dialog) -> Op
     ];
     template.extend(to_wide(title));
     let state = RefCell::new((dialog, size));
-    let result = DialogBoxIndirectParamW(
+    let result = crate::dialog_lifecycle::show_modal(
         GetModuleHandleW(ptr::null()),
         template.as_ptr().cast(),
         owner,

@@ -51,7 +51,7 @@ pub unsafe fn startup(owner: HWND) {
 unsafe fn show_window(owner: HWND, check_network: bool) {
     create_window(owner, check_network, false, false);
 }
-unsafe fn create_window(owner: HWND, check_network: bool, background: bool, quiet: bool) {
+pub(super) unsafe fn create_window(owner: HWND, check_network: bool, background: bool, quiet: bool) {
     use windows_sys::Win32::UI::Controls::{
         InitCommonControlsEx, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX,
     };
@@ -200,7 +200,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             drop(Box::from_raw(p));
         } else if msg == WM_CLOSE || (msg == WM_COMMAND && wp as u16 as i32 == IDCANCEL) {
             if !(*p).busy {
-                DestroyWindow(hwnd);
+                crate::dialog_lifecycle::destroy(hwnd);
             }
             return 0;
         } else if msg == WM_COMMAND && wp as u16 as i32 == VIEW_RELEASE {
@@ -227,7 +227,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         .unwrap_or(true);
                     if locked {
                         if (*p).background {
-                            DestroyWindow(hwnd);
+                            crate::dialog_lifecycle::destroy(hwnd);
                         } else {
                             set_ctrl_text(hwnd, TEXT, "请先解除主窗口锁定，再开始升级。");
                         }
@@ -260,7 +260,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         });
                         // 自动检查在没有新版本或联网失败时保持安静，并释放隐藏窗口。
                         if !newer {
-                            DestroyWindow(hwnd);
+                            crate::dialog_lifecycle::destroy(hwnd);
                             return 0;
                         }
                         if (*p).quiet {
@@ -347,7 +347,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 };
                 if let Err(error) = result {
                     if (*p).background {
-                        DestroyWindow(hwnd);
+                        crate::dialog_lifecycle::destroy(hwnd);
                         return 0;
                     }
                     (*p).busy = false;
@@ -394,7 +394,7 @@ mod tests {
                 SendMessageW(hwnd, WM_TIMER, 1, 0);
                 if expected_visible {
                     assert_ne!(IsWindowVisible(hwnd), 0);
-                    DestroyWindow(hwnd);
+                    crate::dialog_lifecycle::destroy(hwnd);
                 } else if quiet {
                     assert_ne!(IsWindow(hwnd), 0);
                     assert_eq!(IsWindowVisible(hwnd), 0);

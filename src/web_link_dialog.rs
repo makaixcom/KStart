@@ -91,7 +91,7 @@ pub unsafe fn show_with_initial(owner: HWND, base: PathBuf, initial: Option<Draf
         0,
     ];
     template.extend(to_wide(if editing { "修改超链接" } else { "添加超链接" }));
-    let result = DialogBoxIndirectParamW(
+    let result = crate::dialog_lifecycle::show_modal(
         GetModuleHandleW(ptr::null()),
         template.as_ptr().cast(),
         owner,

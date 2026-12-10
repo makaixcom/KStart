@@ -98,7 +98,11 @@ pub unsafe fn choose_value(owner: HWND, button: HWND, initial: &str) -> Option<S
             picker.lpCustColors = custom.as_mut_ptr();
             picker.rgbResult = crate::advanced::color(initial).map_or(0, |c| c.to_colorref());
             picker.Flags = CC_FULLOPEN | CC_RGBINIT;
-            (ChooseColorW(&mut picker) != 0).then(|| {
+            let accepted = crate::dialog_lifecycle::with_modal_owner(owner, |owner| {
+                picker.hwndOwner = owner;
+                ChooseColorW(&mut picker)
+            });
+            (accepted != 0).then(|| {
                 let [r, g, b, _] = picker.rgbResult.to_le_bytes();
                 format!("#{r:02X}{g:02X}{b:02X}")
             })

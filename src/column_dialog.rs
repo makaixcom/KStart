@@ -93,6 +93,7 @@ enum Dialog {
 }
 
 struct State {
+    owner: HWND,
     dialog: RefCell<Dialog>,
     size: (i32, i32),
     font: HFONT,
@@ -265,11 +266,12 @@ unsafe fn show(owner: HWND, title: &str, size: (i32, i32), dialog: Dialog) -> Op
         to_wide("宋体").as_ptr(),
     );
     let state = State {
+        owner,
         dialog: RefCell::new(dialog),
         size,
         font,
     };
-    let result = DialogBoxIndirectParamW(
+    let result = crate::dialog_lifecycle::show_modal(
         GetModuleHandleW(ptr::null()),
         template.as_ptr().cast(),
         owner,
@@ -528,9 +530,9 @@ unsafe fn populate(hwnd: HWND, state: &State) {
         GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
     );
     let mut owner: RECT = mem::zeroed();
-    GetWindowRect(GetParent(hwnd), &mut owner);
+    GetWindowRect(state.owner, &mut owner);
     let (w, h) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-    let monitor = MonitorFromWindow(GetParent(hwnd), MONITOR_DEFAULTTONEAREST);
+    let monitor = MonitorFromWindow(state.owner, MONITOR_DEFAULTTONEAREST);
     let mut info: MONITORINFO = mem::zeroed();
     info.cbSize = mem::size_of::<MONITORINFO>() as u32;
     let mut x = owner.left + (owner.right - owner.left - w) / 2;
