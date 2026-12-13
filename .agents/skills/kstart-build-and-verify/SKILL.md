@@ -88,7 +88,7 @@ cargo test --offline search_hotkey_preserves_main_visibility_when_requested -- -
 
 ### 主菜单检查升级与默认提示条回归
 
-设置 `KSTART_MENU_UPDATE_UI_BASE` 为含公共资源且没有 `user/config.ini` 的隔离目录，运行 `cargo test --offline --bin kstart main_menu_update_and_tooltip_defaults_when_requested -- --nocapture --test-threads=1`。检查缺省简单提示条、已有标准及不显示选择重载保持、检查升级位于关于之前、菜单消息点击打开并复用普通非置顶的升级弹窗、关于窗口共存和关闭；查看 `menu-update.png` 与 `menu-update-dialog.png`。此回归使用真实窗口消息，不代表物理鼠标实测。
+设置 `KSTART_MENU_UPDATE_UI_BASE` 为含公共资源且没有 `user/config.ini` 的隔离目录，运行 `cargo test --offline --bin kstart main_menu_update_and_tooltip_defaults_when_requested -- --nocapture --test-threads=1`。检查缺省简单提示条、已有标准及不显示选择重载保持、总在最上位于钉在桌面之前、开启与关闭即时生效且可重新读取、独立弹窗不随主窗口置顶、检查升级位于关于之前、菜单消息点击打开并复用普通非置顶的升级弹窗、关于窗口共存和关闭；查看 `menu-update.png` 与 `menu-update-dialog.png`。此回归使用真实窗口消息，不代表物理鼠标实测。
 
 ### 横排间距预览与列表透明度回归
 

@@ -133,18 +133,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
     GetClientRect, GetDlgItem, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsDialogMessageW,
     IsIconic, IsWindowVisible, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
     IDCANCEL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
     IDOK, LBN_DBLCLK, LBN_SELCHANGE, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, SIZE_MINIMIZED,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOCOPYBITS,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
     SW_SHOW, SW_SHOWNORMAL, WINDOWPOS, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_HOTKEY,
     WM_ACTIVATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCACTIVATE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCPAINT, WM_NOTIFY, WM_PAINT, WM_RBUTTONUP,
     CS_DBLCLKS, WM_LBUTTONDBLCLK, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CAPTION,
-    WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     WS_VISIBLE,
 };
 
@@ -751,7 +751,8 @@ fn show_centered_modal(modal: ActiveModal) {
                 app.modal_hover_target = HitTarget::None;
                 app.hover_target = HitTarget::None;
                 app.down_target = HitTarget::None;
-                owner_hwnd = if app.recent_settings_hwnd != 0 { app.recent_settings_hwnd } else { app.main_hwnd };
+                // 独立管理窗口使用普通层级，真正的子编辑器才使用原父窗口。
+                owner_hwnd = app.recent_settings_hwnd;
             }
         }
     });
@@ -1464,12 +1465,31 @@ unsafe fn handle_search_dialog_key(hwnd: HWND, message: &MSG) -> bool {
 /// 处理左下角主菜单项点击
 fn main_menu_action(app: &AppState, item_index: usize) -> Option<MenuAction> {
     let items = build_popup_menu_items(
+        app.user_cfg.always_on_top,
         app.user_cfg.pin_to_desktop,
         app.user_cfg.lock_move,
         app.user_cfg.enable_list,
         app.user_cfg.enable_hotkey,
     );
     items.get(item_index).map(|item| item.action)
+}
+
+fn main_window_ex_style(always_on_top: bool) -> u32 {
+    windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_COMPOSITED | WS_EX_TOOLWINDOW
+        | if always_on_top { WS_EX_TOPMOST } else { 0 }
+}
+
+unsafe fn set_main_topmost(hwnd: HWND, enabled: bool) {
+    let layer = if enabled { HWND_TOPMOST } else { HWND_NOTOPMOST };
+    if SetWindowPos(hwnd, layer, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) == 0 {
+        return;
+    }
+    APP_STATE.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else { return; };
+        let Some(app) = guard.as_mut() else { return; };
+        app.user_cfg.always_on_top = enabled;
+        app.user_cfg.save(&app.base_dir);
+    });
 }
 
 fn handle_main_menu_action(app: &mut AppState, action: MenuAction) -> Option<ActiveModal> {
@@ -2527,6 +2547,7 @@ unsafe extern "system" fn main_wnd_proc(
             let mut shortcut_to_launch = None;
             let mut close_requested = false;
             let mut check_updates_requested = false;
+            let mut main_topmost = None;
             let mut minimize_requested = false;
             let mut confirm_delete = None;
 
@@ -2745,7 +2766,10 @@ unsafe extern "system" fn main_wnd_proc(
                                 }
                                 HitTarget::PopupMenuItem(menu_idx) => {
                                     let Some(action) = main_menu_action(app, menu_idx) else { return; };
-                                    if action == MenuAction::CheckUpdates {
+                                    if action == MenuAction::ToggleAlwaysOnTop {
+                                        app.popup_menu = ActivePopupMenu::None;
+                                        main_topmost = Some(!app.user_cfg.always_on_top);
+                                    } else if action == MenuAction::CheckUpdates {
                                         app.popup_menu = ActivePopupMenu::None;
                                         check_updates_requested = true;
                                     } else if action == MenuAction::ExitApp {
@@ -2813,6 +2837,7 @@ unsafe extern "system" fn main_wnd_proc(
             });
 
             popup::sync(hwnd);
+            if let Some(enabled) = main_topmost { set_main_topmost(hwnd, enabled); }
             main_search::sync(hwnd);
             if let Some((index, target)) = confirm_delete {
                 if advanced_runtime::confirm(hwnd, "删除选中的快捷方式？此操作只会移除 KStart 中的条目。") {
@@ -4652,6 +4677,7 @@ fn main() {
     if unsafe { !advanced_prompt::authenticate(0, &app_state.base_dir, false) } { return; }
     let win_w = app_state.user_cfg.window_width;
     let win_h = app_state.user_cfg.window_height;
+    let ex_style = main_window_ex_style(app_state.user_cfg.always_on_top);
 
     APP_STATE.with(|cell| {
         *cell.borrow_mut() = Some(app_state);
@@ -4733,9 +4759,6 @@ fn main() {
             start_y = start_y.clamp(info.rcWork.top, (info.rcWork.bottom - win_h).max(info.rcWork.top));
         }
 
-        // 父画布与原生搜索框一起合成，防止缩放时分帧显示。
-        let ex_style = windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_COMPOSITED
-            | WS_EX_TOOLWINDOW;
         let win_title = to_wide("快速启动 5");
 
         let hwnd = CreateWindowExW(

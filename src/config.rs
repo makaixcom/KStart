@@ -229,6 +229,8 @@ pub fn scan_skins(base_dir: &Path) -> Vec<SkinEntry> {
 pub struct UserConfig {
     /// 配置文件中期望的皮肤名称
     pub configured_skin: Option<String>,
+    /// 主窗口总在最上，缺省关闭。
+    pub always_on_top: bool,
     /// 钉在桌面
     pub pin_to_desktop: bool,
     /// 禁止移动
@@ -275,6 +277,7 @@ impl Default for UserConfig {
     fn default() -> Self {
         Self {
             configured_skin: Some("Windows Live Messenger(横排版)".to_string()),
+            always_on_top: false,
             pin_to_desktop: false,
             lock_move: false,
             enable_list: true,
@@ -318,6 +321,9 @@ impl UserConfig {
                 }
             }
 
+            if let Some(v) = map.get("AlwaysOnTop") {
+                cfg.always_on_top = parse_switch(v).unwrap_or(cfg.always_on_top);
+            }
             if let Some(v) = map.get("PinToDesktop") {
                 cfg.pin_to_desktop = parse_switch(v).unwrap_or(cfg.pin_to_desktop);
             }
@@ -379,6 +385,7 @@ impl UserConfig {
             "[Config]\r\n\
              ' 默认皮肤名称（若该皮肤目录不存在，则自动回退加载 skin 目录下的第一个皮肤）\r\n\
              Skin={}\r\n\
+             AlwaysOnTop={}\r\n\
              PinToDesktop={}\r\n\
              LockMove={}\r\n\
              EnableList={}\r\n\
@@ -388,6 +395,7 @@ impl UserConfig {
              WindowWidth={}\r\n\
              WindowHeight={}\r\n",
             skin_name.replace(['\r', '\n', '\0'], " "),
+            if self.always_on_top { 1 } else { 0 },
             if self.pin_to_desktop { 1 } else { 0 },
             if self.lock_move { 1 } else { 0 },
             if self.enable_list { 1 } else { 0 },

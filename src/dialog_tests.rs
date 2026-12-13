@@ -1204,21 +1204,47 @@ fn main_menu_update_and_tooltip_defaults_when_requested() {
         assert_ne!(about, 0);
         let update_class = to_wide("KStartUpdateDialogClass");
         assert_eq!(FindWindowW(update_class.as_ptr(), ptr::null()), 0, "不能操作用户已打开的升级窗口");
-        let items = build_popup_menu_items(false, false, true, true);
-        let index = items.iter().position(|item| item.action == MenuAction::CheckUpdates).unwrap();
-        assert_eq!(items[index].label, "检查升级(&U)");
-        assert_eq!(items[index + 1].action, MenuAction::AboutApp);
-        let mut update = 0;
-        for round in 0..2 {
-            APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().popup_menu = ActivePopupMenu::MainMenu);
+        let items = build_popup_menu_items(false, false, false, true, true);
+        assert_eq!(items[0].label, "总在最上(&T)");
+        assert_eq!(items[1].action, MenuAction::TogglePinToDesktop);
+        assert!(!UserConfig::load(&base).always_on_top);
+        let open_menu = || {
+            APP_STATE.with_borrow_mut(|state| state.as_mut().unwrap().popup_menu = ActivePopupMenu::MainMenu);
             popup::sync(main);
             unsafe extern "system" fn find_popup(hwnd: HWND, value: LPARAM) -> i32 {
                 if popup::is_popup_window(hwnd) { *(value as *mut HWND) = hwnd; return 0; }
                 1
             }
             let mut menu = 0;
-            EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Some(find_popup), &mut menu as *mut HWND as LPARAM);
+            EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(),
+                Some(find_popup), &mut menu as *mut HWND as LPARAM);
             assert_ne!(menu, 0);
+            menu
+        };
+        let topmost = |hwnd| GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+        assert!(!topmost(main));
+        let menu = open_menu();
+        SendMessageW(menu, WM_LBUTTONUP, 0, 10 | (14 << 16));
+        assert!(topmost(main));
+        assert_ordinary_window(about, "开启主窗口置顶前打开的关于窗口");
+        let saved = UserConfig::load(&base);
+        assert!(saved.always_on_top);
+        assert!(!saved.pin_to_desktop, "菜单第一项不能误触发钉在桌面");
+        let reopened_class = to_wide("KStartReopenedWindowRegression");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(DefWindowProcW), hInstance: instance,
+            lpszClassName: reopened_class.as_ptr(), ..std::mem::zeroed() });
+        let reopened = CreateWindowExW(main_window_ex_style(saved.always_on_top),
+            reopened_class.as_ptr(), ptr::null(), WS_POPUP,
+            0, 0, 40, 40, 0, 0, instance, ptr::null());
+        assert_ne!(reopened, 0);
+        assert!(topmost(reopened), "重新创建主窗口时应恢复保存的置顶状态");
+        DestroyWindow(reopened);
+        let index = items.iter().position(|item| item.action == MenuAction::CheckUpdates).unwrap();
+        assert_eq!(items[index].label, "检查升级(&U)");
+        assert_eq!(items[index + 1].action, MenuAction::AboutApp);
+        let mut update = 0;
+        for round in 0..2 {
+            let menu = open_menu();
             assert_paint_settles(menu, "新增检查升级的主菜单");
             if round == 0 { capture_full(menu, &base.join("menu-update.png")); }
             let position = (10usize | (((2 + index as i32 * 24) as usize) << 16)) as isize;
@@ -1236,6 +1262,17 @@ fn main_menu_update_and_tooltip_defaults_when_requested() {
         capture_full(update, &base.join("menu-update-dialog.png"));
         SendMessageW(update, WM_CLOSE, 0, 0);
         assert_ne!(IsWindow(about), 0);
+        show_centered_modal(ActiveModal::Advanced(advanced::AdvancedSettings::default()));
+        let settings = APP_STATE.with_borrow(|state| state.as_ref().unwrap().modal_hwnd);
+        assert_ordinary_window(settings, "主窗口置顶后打开的高级设置");
+        SendMessageW(settings, WM_CLOSE, 0, 0);
+        let menu = open_menu();
+        SendMessageW(menu, WM_LBUTTONUP, 0, 10 | (14 << 16));
+        assert_ordinary_window(main, "关闭置顶后的主窗口");
+        assert!(!UserConfig::load(&base).always_on_top);
+        let menu = open_menu();
+        capture_full(menu, &base.join("menu-topmost-off.png"));
+        popup::dismiss(main);
         SendMessageW(about, WM_CLOSE, 0, 0);
         DestroyWindow(main);
     }
