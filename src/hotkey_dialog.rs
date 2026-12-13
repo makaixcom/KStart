@@ -8,7 +8,7 @@ use crate::{
     targets::{self, PathMode, TargetKind},
     to_wide, APP_STATE,
 };
-use std::{cell::RefCell, mem, path::PathBuf, ptr, sync::OnceLock};
+use std::{cell::RefCell, mem, path::PathBuf, ptr, rc::Rc, sync::OnceLock};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT, WPARAM},
     Graphics::Gdi::*,
@@ -111,6 +111,20 @@ enum Dialog {
     },
 }
 
+type DialogState = RefCell<(Dialog, (i32, i32))>;
+thread_local! {
+    static MANAGER_WINDOW: RefCell<Option<(HWND, Rc<DialogState>)>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn manager_window() -> HWND {
+    MANAGER_WINDOW.with_borrow(|window| window.as_ref().map_or(0, |(hwnd, _)| *hwnd))
+}
+
+pub(crate) unsafe fn handle_message(message: &MSG) -> bool {
+    let hwnd = manager_window();
+    hwnd != 0 && IsWindowEnabled(hwnd) != 0 && IsDialogMessageW(hwnd, message) != 0
+}
+
 pub fn open(shortcut: Option<&str>) {
     let snapshot = APP_STATE.with(|cell| {
         let guard = cell.try_borrow().ok()?;
@@ -138,13 +152,12 @@ pub fn open(shortcut: Option<&str>) {
                 .position(|(_, binding)| binding.references(id));
             edit(manager.main, &mut manager, existing, Some(id));
         } else {
-            let owner = manager.main;
-            show(owner, "热键管理", (576, 500), Dialog::Manager(manager));
+            open_manager(manager);
         }
     }
 }
 
-unsafe fn show(owner: HWND, title: &str, size: (i32, i32), dialog: Dialog) -> Option<Dialog> {
+unsafe fn dialog_template(title: &str) -> Vec<u16> {
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | DS_CENTER as u32;
     let mut template = vec![
         style as u16,
@@ -160,6 +173,37 @@ unsafe fn show(owner: HWND, title: &str, size: (i32, i32), dialog: Dialog) -> Op
         0,
     ];
     template.extend(to_wide(title));
+    template
+}
+
+unsafe fn open_manager(manager: Manager) {
+    let existing = manager_window();
+    if existing != 0 {
+        if IsWindowEnabled(existing) != 0 {
+            SetForegroundWindow(existing);
+        } else {
+            let editor = GetLastActivePopup(existing);
+            if editor != existing && IsWindowVisible(editor) != 0 {
+                SetForegroundWindow(editor);
+            }
+        }
+        return;
+    }
+    let template = dialog_template("热键管理");
+    let state = Rc::new(RefCell::new((Dialog::Manager(manager), (576, 500))));
+    let hwnd = CreateDialogIndirectParamW(
+        GetModuleHandleW(ptr::null()), template.as_ptr().cast(), 0,
+        Some(dialog_proc), Rc::as_ptr(&state) as LPARAM,
+    );
+    if hwnd != 0 {
+        MANAGER_WINDOW.with_borrow_mut(|window| *window = Some((hwnd, state)));
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+unsafe fn show(owner: HWND, title: &str, size: (i32, i32), dialog: Dialog) -> Option<Dialog> {
+    let template = dialog_template(title);
     let state = RefCell::new((dialog, size));
     let result = crate::dialog_lifecycle::show_modal(
         GetModuleHandleW(ptr::null()),
@@ -438,7 +482,27 @@ unsafe fn update_status(hwnd: HWND, manager: &Manager) {
     set_ctrl_text(hwnd, STATUS, &status);
 }
 
+unsafe fn reload_if_changed(hwnd: HWND, manager: &mut Manager) -> bool {
+    let config = APP_STATE.with(|cell| {
+        let guard = cell.try_borrow().ok()?;
+        let current = &guard.as_ref()?.hotkey_cfg;
+        (current != &manager.config).then(|| current.clone())
+    });
+    let Some(config) = config else { return false; };
+    if GetDlgItem(hwnd, LIST) != 0 {
+        let key = selected(hwnd, manager).map(|row| manager.config.bindings[row].0.clone());
+        let row = key.and_then(|key| config.bindings.iter().position(|(name, _)| *name == key));
+        manager.config = config;
+        refresh(hwnd, manager, row);
+    }
+    true
+}
+
 unsafe fn save(hwnd: HWND, manager: &mut Manager, next: HotkeyConfig) -> bool {
+    if reload_if_changed(hwnd, manager) {
+        crate::advanced_runtime::message(hwnd, "热键配置已在其他窗口修改，请重新操作。");
+        return false;
+    }
     if let Err(error) = next.try_save(&manager.base) {
         crate::advanced_runtime::message(hwnd, &format!("保存热键失败：{error}"));
         return false;
@@ -1286,14 +1350,28 @@ unsafe extern "system" fn dialog_proc(
             .as_ref()
             .is_some_and(|draw| draw_item(draw)) as isize;
     }
+    let manager = MANAGER_WINDOW.with_borrow(|window| {
+        window.as_ref().filter(|(handle, _)| *handle == hwnd).map(|(_, state)| Rc::clone(state))
+    });
+    if message == WM_NCDESTROY && manager.is_some() {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        MANAGER_WINDOW.with_borrow_mut(|window| *window = None);
+        return 0;
+    }
     if message == WM_CLOSE || message == WM_COMMAND && wparam as u16 as i32 == IDCANCEL {
-        EndDialog(hwnd, IDCANCEL as isize);
+        if let Some(state) = manager {
+            if IsWindowEnabled(hwnd) != 0 && state.try_borrow().is_ok() {
+                crate::dialog_lifecycle::destroy(hwnd);
+            }
+        } else {
+            EndDialog(hwnd, IDCANCEL as isize);
+        }
         return 1;
     }
     if message == WM_ACTIVATE && wparam as u16 as u32 == WA_INACTIVE {
         clear_system_hover(GetDlgItem(hwnd,SYSTEM_LIST));
     }
-    if !matches!(message, WM_INITDIALOG | WM_COMMAND | WM_NOTIFY) {
+    if !matches!(message, WM_INITDIALOG | WM_COMMAND | WM_NOTIFY | WM_ACTIVATE) {
         return 0;
     }
     let Some(state) =
@@ -1327,6 +1405,14 @@ unsafe extern "system" fn dialog_proc(
         return 0;
     };
     let (dialog, size) = &mut *state;
+    if message == WM_ACTIVATE {
+        if wparam as u16 as u32 != WA_INACTIVE {
+            if let Dialog::Manager(manager) = dialog {
+                reload_if_changed(hwnd, manager);
+            }
+        }
+        return 0;
+    }
     if message == WM_INITDIALOG {
         center(hwnd, *size);
         let result = match dialog {

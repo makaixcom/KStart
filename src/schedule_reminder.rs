@@ -163,7 +163,7 @@ pub fn show(
             native_released: Cell::new(false),
         });
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_CENTER as u32;
-        let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        let ex = WS_EX_TOOLWINDOW;
         let mut template = vec![
             style as u16,
             (style >> 16) as u16,
@@ -283,14 +283,14 @@ unsafe extern "system" fn proc(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM)
             GetMonitorInfoW(monitor, &mut info);
             SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                0,
                 info.rcWork.left
                     + (info.rcWork.right - info.rcWork.left - (area.right - area.left)) / 2,
                 info.rcWork.top
                     + (info.rcWork.bottom - info.rcWork.top - (area.bottom - area.top)) / 2,
                 area.right - area.left,
                 area.bottom - area.top,
-                SWP_NOACTIVATE,
+                SWP_NOACTIVATE | SWP_NOZORDER,
             );
             // 采用标准只读文本框，保留换行、复制与滚动。
             let body = create_ctrl(

@@ -41,6 +41,7 @@ enum Prompt {
         original: [u32; 5],
         values: [u32; 5],
         mode: usize,
+        appearance: Option<HWND>,
     },
 }
 
@@ -262,7 +263,7 @@ unsafe fn populate(hwnd: HWND, prompt: &Prompt) {
             select_font(hwnd, &fonts[0]);
             (198, 187)
         }
-        Prompt::Spacing { values, .. } => {
+        Prompt::Spacing { values, mode, .. } => {
             create_ctrl(hwnd, font, "STATIC", "样式", 0, 0, 14, 16, 45, 20, -1);
             let combo = create_ctrl(
                 hwnd,
@@ -286,7 +287,7 @@ unsafe fn populate(hwnd: HWND, prompt: &Prompt) {
             ] {
                 SendMessageW(combo, CB_ADDSTRING, 0, to_wide(label).as_ptr() as isize);
             }
-            SendMessageW(combo, CB_SETCURSEL, 0, 0);
+            SendMessageW(combo, CB_SETCURSEL, *mode, 0);
             create_ctrl(
                 hwnd,
                 font,
@@ -304,7 +305,7 @@ unsafe fn populate(hwnd: HWND, prompt: &Prompt) {
                 hwnd,
                 font,
                 "EDIT",
-                &values[0].to_string(),
+                &values[*mode].to_string(),
                 WS_EX_CLIENTEDGE,
                 WS_TABSTOP,
                 14,
@@ -498,6 +499,7 @@ unsafe extern "system" fn wnd_proc(
             original,
             values,
             mode,
+            appearance,
         } => {
             let entered = get_ctrl_text(hwnd, ID_PIXELS)
                 .trim()
@@ -512,16 +514,31 @@ unsafe extern "system" fn wnd_proc(
                 values[*mode] = value;
             }
             if id == ID_MODE && notification == CBN_SELCHANGE {
-                *mode =
-                    (SendMessageW(GetDlgItem(hwnd, ID_MODE), CB_GETCURSEL, 0, 0) as usize).min(4);
+                let selected = SendMessageW(GetDlgItem(hwnd, ID_MODE), CB_GETCURSEL, 0, 0);
+                if (0..=4).contains(&selected) && selected as usize != *mode {
+                    *mode = selected as usize;
+                    if let Some(owner) = *appearance {
+                        crate::advanced_dialog::set_spacing_options(owner, crate::advanced::spacing_options(*mode));
+                    }
+                }
             } else if id == ID_BEFORE {
                 *values = *original;
             } else if id == ID_DEFAULT {
                 *values = AdvancedSettings::default().spacing;
             }
             let value = values[*mode];
-            if id == ID_PIXELS || id == ID_MODE || id == ID_BEFORE || id == ID_DEFAULT {
-                InvalidateRect(hwnd, ptr::null(), 0);
+            if matches!(id, ID_PIXELS | ID_MODE | ID_BEFORE | ID_DEFAULT) {
+                let mut client: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut client);
+                let (w, h) = crate::dialog_layout::base_size(hwnd);
+                let area = advanced_style::SPACING_PREVIEW;
+                let dirty = RECT {
+                    left: area.left * client.right / w,
+                    top: area.top * client.bottom / h,
+                    right: (area.right * client.right + w - 1) / w,
+                    bottom: (area.bottom * client.bottom + h - 1) / h,
+                };
+                InvalidateRect(hwnd, &dirty, 0);
             }
             if id == ID_MODE || id == ID_BEFORE || id == ID_DEFAULT {
                 set_ctrl_text(hwnd, ID_PIXELS, &value.to_string());
@@ -547,17 +564,23 @@ pub unsafe fn fonts(owner: HWND, fonts: &[FontSetting; 4]) -> Option<[FontSettin
     }
 }
 
-pub unsafe fn spacing(owner: HWND, values: [u32; 5]) -> Option<[u32; 5]> {
+pub unsafe fn spacing(
+    owner: HWND,
+    values: [u32; 5],
+    mode: usize,
+    appearance: Option<HWND>,
+) -> Option<([u32; 5], usize)> {
     let mut prompt = Prompt::Spacing {
         original: values,
         values,
-        mode: 0,
+        mode,
+        appearance,
     };
     if !show(owner, "横排间距微调", (209, 126), &mut prompt) {
         return None;
     }
-    if let Prompt::Spacing { values, .. } = prompt {
-        Some(values)
+    if let Prompt::Spacing { values, mode, .. } = prompt {
+        Some((values, mode))
     } else {
         None
     }

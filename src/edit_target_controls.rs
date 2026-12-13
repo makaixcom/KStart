@@ -16,7 +16,7 @@ pub unsafe fn populate(owner: HWND, font: HFONT) {
 pub unsafe fn populate_buttons(owner: HWND, font: HFONT, buttons: &[(i32,usize)], x:i32, y:i32) {
     static LABELS: OnceLock<[Vec<u16>; 5]> = OnceLock::new();
     let labels = LABELS.get_or_init(|| ["文件", "目录", "系统功能", "网页", "输出文本"].map(to_wide));
-    let tip = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, to_wide("tooltips_class32").as_ptr(),
+    let tip = CreateWindowExW(WS_EX_TOOLWINDOW, to_wide("tooltips_class32").as_ptr(),
         ptr::null(), WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, 0,0,0,0, owner,0,0,ptr::null());
     for (offset, &(id, index)) in buttons.iter().enumerate() {
         let label = &labels[index];

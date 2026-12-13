@@ -281,7 +281,7 @@ fn clamp_menu_height(win_h: i32, total_rows: usize, top_margin: i32, bottom_marg
 
 /// 左下角主菜单矩形 `(x, y, w, h)`
 pub fn get_popup_menu_rect(_win_w: i32, win_h: i32) -> (i32, i32, i32, i32) {
-    let count = build_popup_menu_items(false,false,false,true,true).len();
+    let count = build_popup_menu_items(false,false,true,true).len();
     let (h, vis_rows) = clamp_menu_height(win_h, count, 8, 40);
     let w = if vis_rows < count { 176 } else { 162 };
     let x = 10;
@@ -325,7 +325,7 @@ pub fn get_item_menu_rect(win_w: i32, win_h: i32, req_x: i32, req_y: i32) -> (i3
 pub fn popup_item_count(menu: ActivePopupMenu, skins_count: usize) -> usize {
     match menu {
         ActivePopupMenu::Recent { .. } => 4,
-        ActivePopupMenu::MainMenu => build_popup_menu_items(false,false,false,true,true).len(),
+        ActivePopupMenu::MainMenu => build_popup_menu_items(false,false,true,true).len(),
         ActivePopupMenu::ContextMenu { .. } => build_context_menu_items().len(),
         ActivePopupMenu::ColumnMenu { .. } => crate::header_menu::COLUMN_COUNT,
         ActivePopupMenu::CategoryMenu { .. } => crate::header_menu::CATEGORY_COUNT,
@@ -797,11 +797,7 @@ pub fn shortcut_grid(cfg: &SkinConfig, w: i32, h: i32, cat: &CategoryTab, settin
     let icon = if settings.enabled(Setting::LargeIcons) { 32 } else { 16 };
     let row_height = icon + if icon == 32 && !settings.enabled(Setting::TitleRight) && !settings.enabled(Setting::HideTitle) { 25 } else { 9 };
     let usable_width = (width - 8).max(1);
-    let mode = match (settings.enabled(Setting::LargeIcons), settings.enabled(Setting::HideTitle), settings.enabled(Setting::TitleRight)) {
-        (false, false, _) => 0, (false, true, _) => 1, (true, true, _) => 3,
-        (true, false, true) => 4, _ => 2,
-    };
-    let spacing = settings.spacing[mode].clamp(50, 500) as i32;
+    let spacing = settings.spacing[settings.spacing_mode()].clamp(50, 500) as i32;
     let mut cols = if !settings.enabled(Setting::Horizontal) { 1 }
         else { (usable_width / spacing).max(1) } as usize;
     let drawn_height = row_height - 7;
@@ -1583,7 +1579,7 @@ pub fn render_popup_menu(
     match frame.menu {
         ActivePopupMenu::MainMenu => draw!(
             build_popup_menu_items(
-                frame.user_cfg.always_on_top, frame.user_cfg.pin_to_desktop, frame.user_cfg.lock_move,
+                frame.user_cfg.pin_to_desktop, frame.user_cfg.lock_move,
                 frame.user_cfg.enable_list, frame.user_cfg.enable_hotkey,
             ), HitTarget::PopupMenuItem
         ),

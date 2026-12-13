@@ -566,7 +566,6 @@ pub struct CategoryTab {
 /// 左下角弹出主菜单动作枚举
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {
-    ToggleAlwaysOnTop,
     TogglePinToDesktop,
     ToggleLockMove,
     ToggleEnableList,
@@ -657,20 +656,12 @@ pub struct PopupMenuItem<A: Copy> {
 
 /// 构建左下角自绘主菜单
 pub fn build_popup_menu_items(
-    always_on_top: bool,
     pin_to_desktop: bool,
     lock_move: bool,
     enable_list: bool,
     enable_hotkey: bool,
 ) -> Vec<PopupMenuItem<MenuAction>> {
     vec![
-        PopupMenuItem {
-            action: MenuAction::ToggleAlwaysOnTop,
-            label: "总在最上(&T)".to_string(),
-            icon: MenuIconKind::Checkbox(always_on_top),
-            custom_text_color: None,
-            has_separator_below: false,
-        },
         PopupMenuItem {
             action: MenuAction::TogglePinToDesktop,
             label: "钉在桌面(&D)".to_string(),

@@ -221,11 +221,18 @@ pub fn run_column(owner: HWND, category: usize, group: usize, action: ColumnActi
             });
         }
         Spacing => {
-            if let Some(values) =
-                unsafe { crate::advanced_prompt::spacing(owner, settings.spacing) }
+            let before = settings.spacing_mode();
+            if let Some((values, mode)) =
+                unsafe { crate::advanced_prompt::spacing(owner, settings.spacing, before, None) }
             {
                 mutate_column(&category_id, &column_id, |column| {
-                    column.view.spacing = Some(values)
+                    column.view.spacing = Some(values);
+                    if mode != before {
+                        let [large, hidden, right] = crate::advanced::spacing_options(mode);
+                        if large != settings.enabled(Key::LargeIcons) { column.view.large_icons = Some(large); }
+                        if hidden != settings.enabled(Key::HideTitle) { column.view.hide_title = Some(hidden); }
+                        if right != settings.enabled(Key::TitleRight) { column.view.title_right = Some(right); }
+                    }
                 });
             }
         }

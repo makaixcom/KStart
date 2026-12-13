@@ -168,13 +168,26 @@ pub unsafe fn paint_font_preview(dc: HDC, selection: &FontSetting) {
     }
 }
 
+pub(crate) const SPACING_PREVIEW: RECT = rect(200, 37, 395, 187);
+
+/// 使用画出的示例图标，预览不依赖外部皮肤和可选图片。
+unsafe fn paint_spacing_icon(dc: HDC, x: i32, y: i32, size: i32) {
+    let unit = size / 16;
+    boxed(dc, rect(x, y, x + size, y + 12 * unit), INK, rgb(45, 126, 176));
+    fill(dc, rect(x + 6 * unit, y + 12 * unit, x + 10 * unit, y + 14 * unit), INK);
+    fill(dc, rect(x + 3 * unit, y + 14 * unit, x + 13 * unit, y + 15 * unit), INK);
+}
+
 pub unsafe fn paint_spacing_preview(dc: HDC, pixels: u32, mode: usize) {
-    let area = rect(200, 37, 395, 187);
+    let area = SPACING_PREVIEW;
     boxed(dc, area, BORDER, NAV);
     let font = GetStockObject(DEFAULT_GUI_FONT) as HFONT;
     let cell = pixels.clamp(50, 500) as i32;
     let columns = ((area.right - area.left - 10) / cell).max(1);
-    let row_height = if mode >= 2 { 35 } else { 23 };
+    let size = if mode < 2 { 16 } else { 32 };
+    let centered = matches!(mode, 2 | 3);
+    let row_height = size + if mode == 2 { 25 } else { 9 };
+    let content_height = if mode == 2 { row_height } else { size + 2 };
     for (index, label) in ["快捷方式", "我的电脑", "文档", "浏览器", "工作目录", "设置"]
         .iter()
         .enumerate()
@@ -182,35 +195,19 @@ pub unsafe fn paint_spacing_preview(dc: HDC, pixels: u32, mode: usize) {
         let index = index as i32;
         let left = area.left + 6 + index % columns * cell;
         let top = area.top + 5 + index / columns * row_height;
-        if top + row_height > area.bottom {
+        if top + content_height > area.bottom - 3 {
             break;
         }
         let right = (left + cell - 4).min(area.right - 4);
-        let icon_left = if mode == 2 || mode == 3 {
-            (left + right - 16) / 2
-        } else {
-            left
+        let icon_left = if centered { (left + right - size) / 2 } else { left };
+        paint_spacing_icon(dc, icon_left, top + 2, size);
+        let (bounds, center) = match mode {
+            1 | 3 => continue,
+            2 => (rect(left, top + size + 4, right, top + row_height), true),
+            _ if left + size + 4 < right => (rect(left + size + 4, top, right, top + size + 4), false),
+            _ => continue,
         };
-        icon(dc, 5, icon_left, top + 2, NAV);
-        match mode {
-            1 | 3 => {}
-            2 => text(
-                dc,
-                font,
-                rect(left, top + 16, right, top + row_height),
-                &to_wide(label),
-                INK,
-                true,
-            ),
-            _ => text(
-                dc,
-                font,
-                rect(left + 20, top, right, top + 21),
-                &to_wide(label),
-                INK,
-                false,
-            ),
-        }
+        text(dc, font, bounds, &to_wide(label), INK, center);
     }
 }
 

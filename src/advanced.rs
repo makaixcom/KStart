@@ -286,7 +286,8 @@ impl Default for AdvancedSettings {
         Self {
             values: BTreeMap::new(),
             fonts: std::array::from_fn(|_| FontSetting::default()),
-            spacing: [140, 80, 140, 95, 160],
+            // 有标题时宽度统一；隐藏标题时大小图标也使用相同的默认格宽。
+            spacing: [140, 80, 140, 80, 140],
             launch_counts: BTreeMap::new(),
         }
     }
@@ -322,7 +323,27 @@ impl Default for FontSetting {
     }
 }
 
+/// 横排预览与实际快捷方式布局共用的五种间距索引。
+pub(crate) fn spacing_mode(large: bool, hide_title: bool, title_right: bool) -> usize {
+    match (large, hide_title, title_right) {
+        (false, false, _) => 0,
+        (false, true, _) => 1,
+        (true, false, false) => 2,
+        (true, true, _) => 3,
+        (true, false, true) => 4,
+    }
+}
+
+/// 与宽度索引对应的三个外观选项，顺序为大图标、隐藏标题、标题居右。
+pub(crate) const fn spacing_options(mode: usize) -> [bool; 3] {
+    [mode >= 2, matches!(mode, 1 | 3), mode == 4]
+}
+
 impl AdvancedSettings {
+    pub(crate) fn spacing_mode(&self) -> usize {
+        spacing_mode(self.enabled(Key::LargeIcons), self.enabled(Key::HideTitle), self.enabled(Key::TitleRight))
+    }
+
     pub(crate) fn load_from(user_dir: &Path, sections: &crate::config::IniSections) -> Self {
         let mut result = if sections.contains_key("advanced") {
             Self::default()
@@ -361,8 +382,9 @@ impl AdvancedSettings {
             for (index, width) in result.spacing.iter_mut().enumerate() {
                 if let Some(pixels) = ini_value(spacing, &format!("Width{}", index + 1))
                     .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|pixels| (50..=500).contains(pixels))
                 {
-                    *width = pixels.clamp(50, 500);
+                    *width = pixels;
                 }
             }
         }

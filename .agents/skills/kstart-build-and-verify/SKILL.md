@@ -50,7 +50,7 @@ cargo run --offline -- --dump-screenshot $kstartShot
 
 顶部最近使用名称、插件中心及邮件检测提示也由上述回归覆盖，包含最近使用名称更新和置空。F1 默认处理回归复用 `KSTART_SEARCH_EDIT_UI_BASE` 下的 `native_main_search_keyboard_and_layout_when_requested`，检查主窗口、原生输入框和待同步焦点状态收到 F1 时焦点及选区保持；这是窗口消息回归，不等同于 PixPin 物理按键验收。
 
-设置 `KSTART_TOOLBAR_UI_BASE` 为包含公共资源的隔离目录，运行 `cargo test --offline --bin kstart live_messenger_toolbar_actions_when_requested -- --nocapture --test-threads=1`。使用 LiveMessenger(搜索版) 的实际配置与贴图，按从左到右顺序重放五个按钮的按下、松开消息，检查主菜单、类别管理、栏目排序、添加新栏目、热键管理，以及取消后栏目数据和主窗口仍保留；截图输出到 `toolbar-shots/`。此检查使用消息模拟，不代表物理鼠标实测。
+设置 `KSTART_TOOLBAR_UI_BASE` 为包含公共资源的隔离目录，运行 `cargo test --offline --bin kstart live_messenger_toolbar_actions_when_requested -- --nocapture --test-threads=1`。使用 LiveMessenger(搜索版) 的实际配置与贴图，按从左到右顺序重放五个按钮的按下、松开消息，检查主菜单、类别管理、栏目排序、添加新栏目、热键管理，以及取消后栏目数据和主窗口仍保留。热键管理打开期间继续点击主菜单，再点击原入口验证窗口复用；截图输出到 `toolbar-shots/`。此检查使用消息模拟，不代表物理鼠标实测。
 
 ### 分类与栏目悬停提示回归
 
@@ -88,4 +88,8 @@ cargo test --offline search_hotkey_preserves_main_visibility_when_requested -- -
 
 ### 主菜单检查升级与默认提示条回归
 
-设置 `KSTART_MENU_UPDATE_UI_BASE` 为含公共资源且没有 `user/config.ini` 的隔离目录，运行 `cargo test --offline --bin kstart main_menu_update_and_tooltip_defaults_when_requested -- --nocapture --test-threads=1`。检查缺省简单提示条、已有标准及不显示选择重载保持、检查升级位于关于之前、菜单消息点击打开并复用升级弹窗、关于窗口共存和关闭；查看 `menu-update.png` 与 `menu-update-dialog.png`。此回归使用真实窗口消息，不代表物理鼠标实测。
+设置 `KSTART_MENU_UPDATE_UI_BASE` 为含公共资源且没有 `user/config.ini` 的隔离目录，运行 `cargo test --offline --bin kstart main_menu_update_and_tooltip_defaults_when_requested -- --nocapture --test-threads=1`。检查缺省简单提示条、已有标准及不显示选择重载保持、检查升级位于关于之前、菜单消息点击打开并复用普通非置顶的升级弹窗、关于窗口共存和关闭；查看 `menu-update.png` 与 `menu-update-dialog.png`。此回归使用真实窗口消息，不代表物理鼠标实测。
+
+### 横排间距预览与列表透明度回归
+
+设置 `KSTART_SPACING_OPACITY_UI_BASE` 为含公共资源的隔离目录，运行 `cargo test --offline --bin kstart spacing_preview_and_opacity_slider_when_requested -- --nocapture --test-threads=1`。通过高级设置打开间距预览，检查五种样式的图标、独立间距和确认回填，覆盖未提交的大图标复选框切换、内层样式回写、宽度联动及取消和关闭恢复；检查透明度滑块的键盘步进、上下限、连续拖动和反向拖动，以及标签和草稿同步。截图在 `spacing-opacity-shots/`，交互通过窗口消息模拟。

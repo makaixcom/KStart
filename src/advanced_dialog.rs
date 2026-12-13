@@ -5,13 +5,16 @@ use crate::native_dialogs::{create_ctrl, get_ctrl_text, set_ctrl_text};
 use crate::to_wide;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
+use windows_sys::Win32::UI::Controls::{
+    InitCommonControlsEx, ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, TBM_SETPAGESIZE, TBM_SETPOS,
+    TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_NOTICKS,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetDlgItem, SendMessageW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX,
     BS_DEFPUSHBUTTON, CBS_DROPDOWNLIST, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, ES_AUTOHSCROLL,
     IDCANCEL, IDOK, LBN_SELCHANGE, LBS_HASSTRINGS, LBS_NOTIFY, LB_ADDSTRING,
     LB_GETCURSEL, LB_SETCURSEL, LB_SETITEMHEIGHT, SW_HIDE, SW_SHOW, WS_EX_CLIENTEDGE, WS_TABSTOP,
-    WS_VSCROLL, SBM_GETPOS, SBM_SETPOS, SBM_SETRANGE, SB_LINELEFT, SB_LINERIGHT,
-    SB_PAGELEFT, SB_PAGERIGHT, SB_THUMBTRACK, SB_THUMBPOSITION, SB_LEFT, SB_RIGHT,
+    WS_VSCROLL, WM_USER,
 };
 
 pub const WIDTH: i32 = 504;
@@ -27,6 +30,8 @@ pub const ID_LOCK_PASSWORD: i32 = 2008;
 pub const ID_FONT: i32 = 2009;
 pub const ID_SPACING: i32 = 2010;
 const ID_OPACITY_VALUE: i32 = 2013;
+// commctrl.h 将 TBM_GETPOS 定义为 WM_USER，windows-sys 0.52 未导出该别名。
+pub(crate) const TBM_GETPOS: u32 = WM_USER;
 const ID_FIELD: i32 = 2100;
 const PAGE_STRIDE: i32 = 100;
 const LABEL_OFFSET: i32 = 40;
@@ -216,6 +221,10 @@ pub unsafe fn populate(
     selected_skin: usize,
     categories: &[(String, String)],
 ) {
+    InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_BAR_CLASSES,
+    });
     let list = create_ctrl(
         hwnd,
         font,
@@ -332,9 +341,11 @@ pub unsafe fn populate(
                     create_ctrl(hwnd,font,"BUTTON","",0,WS_TABSTOP|windows_sys::Win32::UI::WindowsAndMessaging::BS_OWNERDRAW as u32,
                         field_x,y,field_width,22,id);
                 } else if field.key == Key::ListOpacity {
-                    let slider = create_ctrl(hwnd, font, "SCROLLBAR", "", 0,
-                        WS_TABSTOP, field_x, y + 8, field_width - 64, crate::dialog_scrollbars::WIDTH, id);
-                    SendMessageW(slider, SBM_SETRANGE, 10, 100);
+                    let slider = create_ctrl(hwnd, font, "msctls_trackbar32", "", 0,
+                        WS_TABSTOP | TBS_NOTICKS, field_x, y, field_width - 64, 22, id);
+                    SendMessageW(slider, TBM_SETRANGEMIN, 0, 10);
+                    SendMessageW(slider, TBM_SETRANGEMAX, 0, 100);
+                    SendMessageW(slider, TBM_SETPAGESIZE, 0, 10);
                     create_ctrl(hwnd, font, "STATIC", "", 0, 0,
                         field_x + field_width - 60, y + 4, 60, 17, ID_OPACITY_VALUE);
                 } else {
@@ -436,7 +447,7 @@ unsafe fn load_page(hwnd: HWND, page: usize, settings: &AdvancedSettings) {
         let ctrl = GetDlgItem(hwnd, id);
         if field.key == Key::ListOpacity {
             let value = settings.number(field.key);
-            SendMessageW(ctrl, SBM_SETPOS, value as usize, 1);
+            SendMessageW(ctrl, TBM_SETPOS, 1, value as isize);
             set_ctrl_text(hwnd, ID_OPACITY_VALUE, &opacity_status(value as isize));
             continue;
         }
@@ -507,6 +518,28 @@ pub unsafe fn reset_page(hwnd: HWND) -> usize {
     page
 }
 
+fn spacing_checkboxes() -> [i32; 3] {
+    [Key::LargeIcons, Key::HideTitle, Key::TitleRight].map(|key| {
+        let index = advanced::FIELDS[3].iter().position(|field| field.key == key)
+            .expect("外观页需要对应的图标和标题选项");
+        field_id(3, index)
+    })
+}
+
+/// 直接读取复选框，以保留尚未提交的选项及其组合。
+pub unsafe fn spacing_options(hwnd: HWND) -> [bool; 3] {
+    spacing_checkboxes().map(|id| SendMessageW(GetDlgItem(hwnd, id), BM_GETCHECK, 0, 0) != 0)
+}
+
+pub unsafe fn set_spacing_options(hwnd: HWND, options: [bool; 3]) {
+    for (id, enabled) in spacing_checkboxes().into_iter().zip(options) {
+        let checkbox = GetDlgItem(hwnd, id);
+        if (SendMessageW(checkbox, BM_GETCHECK, 0, 0) != 0) != enabled {
+            SendMessageW(checkbox, BM_SETCHECK, enabled as usize, 0);
+        }
+    }
+}
+
 pub unsafe fn read(
     hwnd: HWND,
     mut draft: AdvancedSettings,
@@ -518,7 +551,7 @@ pub unsafe fn read(
             let id = field_id(page, index);
             let ctrl = GetDlgItem(hwnd, id);
             if field.key == Key::ListOpacity {
-                draft.set(field.key, SendMessageW(ctrl, SBM_GETPOS, 0, 0).clamp(10, 100).to_string());
+                draft.set(field.key, SendMessageW(ctrl, TBM_GETPOS, 0, 0).clamp(10, 100).to_string());
                 continue;
             }
             let value = match field.kind {
@@ -581,19 +614,15 @@ fn opacity_status(value: isize) -> String {
     match value { 0 => "（透明）".into(), 100 => "（不透明）".into(), _ => format!("{}%", value) }
 }
 
-/// 箭头、轨道和拖动均同步更新草稿控件，确定后才提交设置。
-pub unsafe fn update_opacity_value(hwnd: HWND, slider: HWND, message: usize) {
+/// 滑块先更新位置，再通过 WM_HSCROLL 通知父窗口刷新草稿标签。
+pub unsafe fn update_opacity_value(hwnd: HWND, slider: HWND) {
     let Some(index) = advanced::FIELDS[3].iter().position(|field| field.key == Key::ListOpacity) else { return; };
     if slider != 0 && slider == GetDlgItem(hwnd, field_id(3, index)) {
-        let current = SendMessageW(slider, SBM_GETPOS, 0, 0);
-        let value = match (message & 0xffff) as i32 {
-            SB_LINELEFT => current - 1, SB_LINERIGHT => current + 1,
-            SB_PAGELEFT => current - 10, SB_PAGERIGHT => current + 10,
-            SB_THUMBTRACK | SB_THUMBPOSITION => ((message >> 16) & 0xffff) as isize,
-            SB_LEFT => 10, SB_RIGHT => 100, _ => current,
-        }.clamp(10, 100);
-        SendMessageW(slider, SBM_SETPOS, value as usize, 1);
-        set_ctrl_text(hwnd, ID_OPACITY_VALUE, &opacity_status(value));
+        let value = SendMessageW(slider, TBM_GETPOS, 0, 0);
+        let status = opacity_status(value);
+        if get_ctrl_text(hwnd, ID_OPACITY_VALUE) != status {
+            set_ctrl_text(hwnd, ID_OPACITY_VALUE, &status);
+        }
     }
 }
 
@@ -605,7 +634,7 @@ unsafe fn install_icon_tip(owner:HWND,control:HWND,key:Key) {
     static TEXT:OnceLock<[Vec<u16>;2]>=OnceLock::new();
     let text=TEXT.get_or_init(||[to_wide("选择列表背景图片"),to_wide(TIME_FORMAT_HELP)]);
     let tip=windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW(
-        windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW | windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST,
+        windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW,
         to_wide("tooltips_class32").as_ptr(),ptr::null(),windows_sys::Win32::UI::WindowsAndMessaging::WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
         0,0,0,0,owner,0,GetModuleHandleW(ptr::null()),ptr::null());
     if tip!=0 {

@@ -133,18 +133,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
     GetClientRect, GetDlgItem, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsDialogMessageW,
     IsIconic, IsWindowVisible, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
+    HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     IDCANCEL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
     IDOK, LBN_DBLCLK, LBN_SELCHANGE, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, SIZE_MINIMIZED,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
+    SM_CXSCREEN, SM_CYSCREEN, SWP_NOCOPYBITS,
     SW_SHOW, SW_SHOWNORMAL, WINDOWPOS, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_HOTKEY,
     WM_ACTIVATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCACTIVATE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCPAINT, WM_NOTIFY, WM_PAINT, WM_RBUTTONUP,
     CS_DBLCLKS, WM_LBUTTONDBLCLK, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CAPTION,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     WS_VISIBLE,
 };
 
@@ -784,7 +784,7 @@ fn show_centered_modal(modal: ActiveModal) {
             // 搜索窗口作为独立任务栏窗口，由系统处理最小化、最大化和还原。
             let ex_style = if is_search {
                 windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_APPWINDOW
-            } else { WS_EX_TOPMOST | WS_EX_TOOLWINDOW };
+            } else { WS_EX_TOOLWINDOW };
             let mut wr = RECT {
                 left: 0,
                 top: 0,
@@ -833,7 +833,7 @@ fn show_centered_modal(modal: ActiveModal) {
             let cls = to_wide(MODAL_CLASS_NAME);
             let title = to_wide("KStartDialog");
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                WS_EX_TOOLWINDOW,
                 cls.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP | WS_VISIBLE,
@@ -1464,7 +1464,6 @@ unsafe fn handle_search_dialog_key(hwnd: HWND, message: &MSG) -> bool {
 /// 处理左下角主菜单项点击
 fn main_menu_action(app: &AppState, item_index: usize) -> Option<MenuAction> {
     let items = build_popup_menu_items(
-        app.user_cfg.always_on_top,
         app.user_cfg.pin_to_desktop,
         app.user_cfg.lock_move,
         app.user_cfg.enable_list,
@@ -1475,11 +1474,6 @@ fn main_menu_action(app: &AppState, item_index: usize) -> Option<MenuAction> {
 
 fn handle_main_menu_action(app: &mut AppState, action: MenuAction) -> Option<ActiveModal> {
     match action {
-        MenuAction::ToggleAlwaysOnTop => {
-            app.user_cfg.always_on_top = !app.user_cfg.always_on_top;
-            app.user_cfg.save(&app.base_dir);
-            None
-        }
         MenuAction::TogglePinToDesktop => {
             app.user_cfg.pin_to_desktop = !app.user_cfg.pin_to_desktop;
             app.user_cfg.save(&app.base_dir);
@@ -2528,7 +2522,6 @@ unsafe extern "system" fn main_wnd_proc(
             let mut modal_to_open: Option<ActiveModal> = None;
             let mut deferred_req = DeferredDialogRequest::None;
             let mut skin_hrgn: HRGN = 0;
-            let mut topmost = None;
             let mut browse_location = None;
             let mut plugin_to_launch = None;
             let mut shortcut_to_launch = None;
@@ -2751,7 +2744,6 @@ unsafe extern "system" fn main_wnd_proc(
                                     }
                                 }
                                 HitTarget::PopupMenuItem(menu_idx) => {
-                                    let was_topmost = app.user_cfg.always_on_top;
                                     let Some(action) = main_menu_action(app, menu_idx) else { return; };
                                     if action == MenuAction::CheckUpdates {
                                         app.popup_menu = ActivePopupMenu::None;
@@ -2761,9 +2753,6 @@ unsafe extern "system" fn main_wnd_proc(
                                         close_requested = true;
                                     } else {
                                         modal_to_open = handle_main_menu_action(app, action);
-                                    }
-                                    if was_topmost != app.user_cfg.always_on_top {
-                                        topmost = Some(app.user_cfg.always_on_top);
                                     }
                                 }
                                 HitTarget::SkinQuickMenuItem(q_idx) => {
@@ -2847,10 +2836,6 @@ unsafe extern "system" fn main_wnd_proc(
                 }
             }
             if let Some(item) = shortcut_to_launch { launch_shortcut(&item, hwnd); }
-            if let Some(topmost) = topmost {
-                let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
-                SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-            }
             if let Some(args) = browse_location {
                 launch_target_url_or_path("explorer.exe", &args, "", hwnd);
             }
@@ -3879,7 +3864,7 @@ unsafe extern "system" fn native_modal_wnd_proc(
         }
 
         windows_sys::Win32::UI::WindowsAndMessaging::WM_HSCROLL if is_advanced() => {
-            advanced_dialog::update_opacity_value(hwnd, lparam as HWND, wparam);
+            advanced_dialog::update_opacity_value(hwnd, lparam as HWND);
             0
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_VSCROLL => {
@@ -4667,7 +4652,6 @@ fn main() {
     if unsafe { !advanced_prompt::authenticate(0, &app_state.base_dir, false) } { return; }
     let win_w = app_state.user_cfg.window_width;
     let win_h = app_state.user_cfg.window_height;
-    let always_on_top = app_state.user_cfg.always_on_top;
 
     APP_STATE.with(|cell| {
         *cell.borrow_mut() = Some(app_state);
@@ -4751,7 +4735,7 @@ fn main() {
 
         // 父画布与原生搜索框一起合成，防止缩放时分帧显示。
         let ex_style = windows_sys::Win32::UI::WindowsAndMessaging::WS_EX_COMPOSITED
-            | if always_on_top { WS_EX_TOPMOST } else { WS_EX_TOOLWINDOW };
+            | WS_EX_TOOLWINDOW;
         let win_title = to_wide("快速启动 5");
 
         let hwnd = CreateWindowExW(
@@ -4824,7 +4808,7 @@ fn main() {
         update::startup(hwnd);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
-            if schedule_reminder::handle_message(&msg) { continue; }
+            if schedule_reminder::handle_message(&msg) || hotkey_dialog::handle_message(&msg) { continue; }
             activate_modal_window(windows_sys::Win32::UI::WindowsAndMessaging::GetAncestor(msg.hwnd, windows_sys::Win32::UI::WindowsAndMessaging::GA_ROOT));
             let mut active_native_dlg: HWND = 0;
             let mut is_search_dialog = false;

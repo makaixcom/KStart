@@ -19,7 +19,7 @@ use windows_sys::Win32::{
 
 pub const WM_SYNC: u32 = WM_APP + 18;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     pub enabled: bool,
     pub remark: String,
@@ -27,7 +27,7 @@ pub struct Binding {
     pub action: Action,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     Shortcut {

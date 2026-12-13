@@ -94,7 +94,8 @@ pub(super) unsafe fn create_window(owner: HWND, check_network: bool, background:
         rect.top + 30,
         540,
         390,
-        owner,
+        // 独立窗口不继承入口窗口的置顶层级。
+        0,
         0,
         instance,
         std::ptr::null(),

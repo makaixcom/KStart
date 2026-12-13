@@ -217,7 +217,7 @@ pub unsafe fn sync(owner: HWND) {
     let instance = GetModuleHandleW(ptr::null());
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wnd_proc), hInstance: instance,
         lpszClassName: class.as_ptr(), ..mem::zeroed() });
-    let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
+    let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
         class.as_ptr(), ptr::null(), WS_POPUP, origin.x, origin.y, width, height,
         owner, 0, instance, ptr::null());
     if hwnd != 0 {
@@ -357,6 +357,7 @@ mod tests {
                 hover(owner, target);
                 let tip = shown(label);
                 assert_ne!(IsWindowVisible(tip), 0);
+                crate::dialog_tests::assert_ordinary_window(tip, label);
                 assert_eq!(GetFocus(), edit, "提示不能改变输入焦点");
                 assert_eq!(crate::native_dialogs::get_ctrl_text(owner, crate::main_search::ID), "alpha beta");
                 let (mut start, mut end) = (0u32, 0u32);

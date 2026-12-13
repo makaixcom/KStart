@@ -18,11 +18,11 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetCapture, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW,
-    RegisterClassW, SendMessageW, SetForegroundWindow, ShowWindow, CS_DROPSHADOW, IDC_ARROW,
-    MA_NOACTIVATE, SW_SHOW, SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, CS_DROPSHADOW, HWND_TOP, IDC_ARROW,
+    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SW_SHOW, SW_SHOWNOACTIVATE, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE,
     WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 
@@ -254,12 +254,7 @@ unsafe fn sync_with_anchor(owner: HWND, screen_anchor: Option<POINT>) {
     let from_tray = screen_anchor.is_some() || matches!(menu, ActivePopupMenu::TrayStart { .. });
     let tray_only = from_tray;
     let hwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW
-            | if tray_only {
-                WS_EX_TOPMOST
-            } else {
-                WS_EX_NOACTIVATE
-            },
+        WS_EX_TOOLWINDOW | if tray_only { 0 } else { WS_EX_NOACTIVATE },
         class.as_ptr(),
         ptr::null(),
         WS_POPUP,
@@ -299,6 +294,9 @@ unsafe fn sync_with_anchor(owner: HWND, screen_anchor: Option<POINT>) {
             SetForegroundWindow(hwnd);
         } else {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // 在普通窗口层级内显示菜单，不夺取鼠标所在窗口的焦点。
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
         }
         SetCapture(hwnd);
     } else {

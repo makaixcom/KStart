@@ -75,10 +75,10 @@ fn live_messenger_toolbar_actions_when_requested() {
                 point
             });
             assert!(x > previous_x, "截图中的五个入口必须保持从左到右的原顺序"); previous_x = x;
-            if matches!(kind, ToolButtonKind::FolderLock | ToolButtonKind::ThemeBrush) {
+            if kind == ToolButtonKind::FolderLock {
                 enable(true);
-                let expected = if kind == ToolButtonKind::FolderLock { "添加栏目" } else { "热键管理" };
-                let shot = shots.join(if kind == ToolButtonKind::FolderLock { "new-column.png" } else { "hotkeys.png" });
+                let expected = "添加栏目";
+                let shot = shots.join("new-column.png");
                 queue(move |hwnd| {
                     let mut title = [0u16; 80]; let length = GetWindowTextW(hwnd, title.as_mut_ptr(), 80);
                     assert_eq!(String::from_utf16_lossy(&title[..length as usize]), expected);
@@ -103,13 +103,58 @@ fn live_messenger_toolbar_actions_when_requested() {
                     });
                     assert_ne!(hwnd, 0); SendMessageW(GetDlgItem(hwnd, IDCANCEL), BM_CLICK, 0, 0);
                 }
-                _ => {
+                ToolButtonKind::ThemeBrush => {
+                    let hwnd = hotkey_dialog::manager_window();
+                    assert_ne!(hwnd, 0);
+                    assert_ne!(windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(main), 0);
+                    assert_paint_settles(hwnd, "热键管理");
+                    capture_full(hwnd, &shots.join("hotkeys.png"));
+                    let point = APP_STATE.with(|cell| {
+                        let guard = cell.try_borrow().unwrap();
+                        let app = guard.as_ref().unwrap();
+                        let btn = app.skin_cfg.tool_buttons.iter().find(|btn| btn.kind == ToolButtonKind::MainMenu).unwrap();
+                        let x = btn.left.resolve(app.user_cfg.window_width, app.user_cfg.window_height) + 2;
+                        let y = btn.top.resolve(app.user_cfg.window_width, app.user_cfg.window_height) + 2;
+                        (x as u16 as usize | ((y as u16 as usize) << 16)) as LPARAM
+                    });
+                    SendMessageW(main, WM_LBUTTONDOWN, 1, point);
+                    SendMessageW(main, WM_LBUTTONUP, 0, point);
+                    APP_STATE.with(|cell| assert_eq!(cell.try_borrow().unwrap().as_ref().unwrap().popup_menu, ActivePopupMenu::MainMenu));
+                    assert_ne!(IsWindow(hwnd), 0);
+                    popup::dismiss(main);
+                    SendMessageW(main, WM_LBUTTONDOWN, 1, position);
+                    SendMessageW(main, WM_LBUTTONUP, 0, position);
+                    assert_eq!(hotkey_dialog::manager_window(), hwnd);
+                    SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                    assert_eq!(IsWindow(hwnd), 0);
+                }
+                ToolButtonKind::FolderLock => {
                     assert!(STEPS.with(|steps| steps.borrow().is_empty()), "按钮必须打开预期的原生编辑器，不能误开皮肤管理器");
                     enable(false);
                 }
+                _ => unreachable!(),
             }
         }
         APP_STATE.with(|cell| assert_eq!(cell.try_borrow().unwrap().as_ref().unwrap().categories[0].groups.len(), 2));
+        // 托盘菜单脱离主窗口显示，打开时仍可取得焦点并通过 Esc 关闭。
+        APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().popup_menu = ActivePopupMenu::MainMenu);
+        popup::sync_from_tray(main, POINT { x: 100, y: 100 });
+        let mut tray_menu: HWND = 0;
+        unsafe extern "system" fn find_tray_menu(hwnd: HWND, value: LPARAM) -> i32 {
+            if popup::is_popup_window(hwnd) {
+                *(value as *mut HWND) = hwnd;
+                return 0;
+            }
+            1
+        }
+        EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(),
+            Some(find_tray_menu), &mut tray_menu as *mut HWND as LPARAM);
+        assert_eq!(GetWindow(tray_menu, GW_OWNER), 0);
+        assert_ordinary_window(tray_menu, "托盘菜单");
+        foreground_for_close_test(tray_menu);
+        capture_full(tray_menu, &shots.join("tray-menu.png"));
+        SendMessageW(tray_menu, WM_KEYDOWN, 0x1b, 0);
+        assert_eq!(IsWindow(tray_menu), 0);
         assert_paint_settles(main, "工具栏按钮回归后主界面");
         capture_full(main, &shots.join("main-toolbar.png"));
         DestroyWindow(main);
@@ -408,6 +453,12 @@ fn category_manager_docking_and_rename_when_requested() {
     APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
 }
 
+pub(crate) unsafe fn assert_ordinary_window(hwnd: HWND, name: &str) {
+    assert_ne!(IsWindow(hwnd), 0, "{name}: 窗口必须已创建");
+    assert_eq!(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0,
+        "{name}: 窗口不能进入系统置顶层级");
+}
+
 /// 必须运行消息循环：仅 PrintWindow 截图无法发现空闲时的重绘死循环。
 pub(crate) unsafe fn assert_paint_settles(hwnd: HWND, name: &str) {
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -677,7 +728,7 @@ fn other_native_pages_paint_settles_when_requested() {
         queue(|hwnd| {
             assert_paint_settles(hwnd, "hotkeys");
             SendMessageW(hwnd, WM_COMMAND, 1302, 0); // 添加热键。
-            PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+            SendMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
         });
         let shot = shots.join("hotkey-editor.png");
         queue(move |hwnd| {
@@ -686,6 +737,10 @@ fn other_native_pages_paint_settles_when_requested() {
             PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
         });
         hotkey_dialog::open(None);
+        let manager = hotkey_dialog::manager_window();
+        assert_ne!(manager, 0);
+        assert_paint_settles(manager, "等待热键管理与编辑器关闭");
+        assert_eq!(IsWindow(manager), 0);
         let shot = shots.join("system-picker.png");
         queue(move |hwnd| {
             assert_paint_settles(hwnd, "system-picker");
@@ -845,12 +900,19 @@ fn native_column_and_skin_workflows_when_requested() {
         });
         let shot = shots.join("column-sort-native.png");
         queue(move |hwnd| {
+            assert_paint_settles(hwnd, "快捷方式排序");
             capture(hwnd, &shot);
             SendMessageW(GetDlgItem(hwnd, 1832), BM_CLICK, 0, 0);
             SendMessageW(GetDlgItem(hwnd, 1834), BM_CLICK, 0, 0);
+            assert_eq!(SendMessageW(GetDlgItem(hwnd, 1832), BM_GETCHECK, 0, 0), 1);
+            assert_eq!(SendMessageW(GetDlgItem(hwnd, 1834), BM_GETCHECK, 0, 0), 1);
             PostMessageW(hwnd, WM_COMMAND, IDOK as usize, 0);
         });
         column_dialog::open(0, 0, 0, column_dialog::Action::Sort);
+        let sort_image = image::open(shots.join("column-sort-native.png")).unwrap().to_rgb8();
+        let face = *sort_image.get_pixel(10, 65);
+        assert_eq!(*sort_image.get_pixel(25, 65), face, "排序依据分组的填充色应和窗口一致");
+        assert_eq!(*sort_image.get_pixel(25, 135), face, "排序方向分组的填充色应和窗口一致");
         APP_STATE.with(|cell| {
             assert_eq!(
                 cell.try_borrow().unwrap().as_ref().unwrap().categories[0].groups[0].items[0]
@@ -889,7 +951,9 @@ fn native_column_and_skin_workflows_when_requested() {
             tab(hwnd, 1);
             capture(hwnd, &directory.join("column-export-native.png"));
             tab(hwnd, 2);
-            capture(hwnd, &directory.join("column-import-native.png"));
+            assert_paint_settles(hwnd, "导入快捷方式页");
+            let import_shot = directory.join("column-import-native.png");
+            capture(hwnd, &import_shot);
             let import = root.join("import");
             fs::create_dir_all(import.join("nested")).unwrap();
             fs::write(
@@ -942,6 +1006,11 @@ fn native_column_and_skin_workflows_when_requested() {
             PostMessageW(hwnd, WM_COMMAND, IDOK as usize, 0);
         });
         column_dialog::open(0, 0, 0, column_dialog::Action::Batch);
+        let preview = image::open(shots.join("column-import-native.png")).unwrap().to_rgb8();
+        for (x, y) in [(44, 61), (155, 67), (150, 107), (150, 154), (150, 202)] {
+            assert_eq!(preview.get_pixel(x, y), preview.get_pixel(34, y),
+                "导入页控件背景必须和同一行的页签背景一致：({x}, {y})");
+        }
         APP_STATE.with(|cell| {
             cell.try_borrow_mut().unwrap().as_mut().unwrap().modal = ActiveModal::SkinManager
         });
@@ -1135,7 +1204,7 @@ fn main_menu_update_and_tooltip_defaults_when_requested() {
         assert_ne!(about, 0);
         let update_class = to_wide("KStartUpdateDialogClass");
         assert_eq!(FindWindowW(update_class.as_ptr(), ptr::null()), 0, "不能操作用户已打开的升级窗口");
-        let items = build_popup_menu_items(false, false, false, true, true);
+        let items = build_popup_menu_items(false, false, true, true);
         let index = items.iter().position(|item| item.action == MenuAction::CheckUpdates).unwrap();
         assert_eq!(items[index].label, "检查升级(&U)");
         assert_eq!(items[index + 1].action, MenuAction::AboutApp);
@@ -1156,6 +1225,8 @@ fn main_menu_update_and_tooltip_defaults_when_requested() {
             SendMessageW(menu, WM_LBUTTONUP, 0, position);
             let opened = FindWindowW(update_class.as_ptr(), ptr::null());
             assert_ne!(opened, 0, "菜单必须打开升级弹窗");
+            assert_eq!(GetWindow(opened, GW_OWNER), 0);
+            assert_eq!(GetWindowLongW(opened, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0);
             if round == 1 { assert_eq!(opened, update, "重复入口必须复用窗口"); }
             update = opened;
             assert_ne!(IsWindow(about), 0);
@@ -1203,8 +1274,10 @@ fn all_dialogs_close_without_activating_main_when_requested() {
                             assert_paint_settles(hwnd, name);
                             capture_full(hwnd, &shot);
                         }
-                        if command == 0 { PostMessageW(hwnd, WM_CLOSE, 0, 0); }
-                        else { PostMessageW(hwnd, WM_COMMAND, command as usize, 0); }
+                        let (message, wparam) = if command == 0 { (WM_CLOSE, 0) }
+                            else { (WM_COMMAND, command as usize) };
+                        if name == "hotkeys" { SendMessageW(hwnd, message, wparam, 0); }
+                        else { PostMessageW(hwnd, message, wparam, 0); }
                     });
                     let timer = if matches!(name, "file" | "folder") {
                         SetTimer(0, 0, 40, Some(step_system_dialog))
@@ -1214,12 +1287,19 @@ fn all_dialogs_close_without_activating_main_when_requested() {
                         "folder" => { assert!(pick_folder_dialog(main, "选择目录焦点回归").is_none()); }
                         "system" => hotkey_dialog::add_system_shortcuts(main, 0, 0),
                         "web" => { assert!(web_link_dialog::show(main, base.clone()).is_none()); }
-                        "hotkeys" => hotkey_dialog::open(None),
+                        "hotkeys" => {
+                            hotkey_dialog::open(None);
+                            let hwnd = hotkey_dialog::manager_window();
+                            assert_ne!(hwnd, 0);
+                            assert_eq!(close_main_snapshot(main), before, "打开热键管理不能禁用主窗口");
+                            SendMessageW(hwnd, WM_TIMER, TIMER, 0);
+                            assert_eq!(IsWindow(hwnd), 0);
+                        }
                         "schedule" => schedule_dialog::open(None),
                         "column" => column_dialog::create_column(main, 0),
                         "rename" => column_dialog::open(main, 0, 0, column_dialog::Action::Rename),
                         "fonts" => { advanced_prompt::fonts(main, &UserConfig::default().advanced.fonts); }
-                        "spacing" => { advanced_prompt::spacing(main, [0; 5]); }
+                        "spacing" => { advanced_prompt::spacing(main, [0; 5], 0, None); }
                         "view" => header_menu::run_column(main, 0, 0, header_menu::ColumnAction::SpecificView),
                         _ => unreachable!(),
                     }
@@ -1270,6 +1350,7 @@ fn all_dialogs_close_without_activating_main_when_requested() {
                     assert_ne!(hwnd, 0);
                     prepare_close_state(main, state);
                     let before = close_main_snapshot(main);
+                    assert_ordinary_window(hwnd, name);
                     foreground_for_close_test(hwnd);
                     if state == "expanded" {
                         assert_paint_settles(hwnd, name);
@@ -1389,4 +1470,221 @@ unsafe extern "system" fn step_system_dialog(_: HWND, _: u32, timer: usize, _: u
         KillTimer(0, timer);
         step(hwnd, TIMER);
     }
+}
+
+
+#[test]
+fn spacing_preview_and_opacity_slider_when_requested() {
+    let Some(base) = std::env::var_os("KSTART_SPACING_OPACITY_UI_BASE") else { return; };
+    let base = PathBuf::from(base);
+    let shots = base.join("spacing-opacity-shots");
+    fs::create_dir_all(&shots).unwrap();
+    let app = AppState::new(base, ActivePopupMenu::None).unwrap();
+    let saved_spacing = app.user_cfg.advanced.spacing;
+    APP_STATE.with_borrow_mut(|state| *state = Some(app));
+    enable(true);
+    unsafe {
+        InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES });
+        let instance = GetModuleHandleW(ptr::null());
+        let class = to_wide(NATIVE_MODAL_CLASS_NAME);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(native_modal_wnd_proc), hInstance: instance,
+            lpszClassName: class.as_ptr(), ..std::mem::zeroed() });
+        show_centered_modal(ActiveModal::Advanced(advanced::AdvancedSettings::default()));
+        let parent = APP_STATE.with_borrow(|state| state.as_ref().unwrap().modal_hwnd);
+        let preview_shots = shots.clone();
+        queue(move |hwnd| {
+            let combo = GetDlgItem(hwnd, 1003);
+            let mut icon_pixels = [0; 5];
+            for (mode, count) in icon_pixels.iter_mut().enumerate() {
+                SendMessageW(combo, CB_SETCURSEL, mode, 0);
+                SendMessageW(hwnd, WM_COMMAND, 1003 | ((CBN_SELCHANGE as usize) << 16), combo);
+                let shot = preview_shots.join(format!("spacing-{mode}.png"));
+                capture(hwnd, &shot);
+                let image = image::open(shot).unwrap().to_rgb8();
+                // 只统计第一行专用图标颜色，避免把文字或边框当成图标。
+                *count = image.enumerate_pixels().filter(|(x, y, p)|
+                    (202..390).contains(x) && (40..77).contains(y) && p.0 == [45, 126, 176]).count();
+            }
+            assert!(icon_pixels[0] > 30 && icon_pixels[1] == icon_pixels[0]);
+            assert!(icon_pixels[2] > 2 * icon_pixels[0]);
+            assert!(icon_pixels[3] == icon_pixels[2] && icon_pixels[4] == icon_pixels[2]);
+            native_dialogs::set_ctrl_text(hwnd, 1004, "178");
+            SendMessageW(combo, CB_SETCURSEL, 0, 0);
+            SendMessageW(hwnd, WM_COMMAND, 1003 | ((CBN_SELCHANGE as usize) << 16), combo);
+            assert_eq!(native_dialogs::get_ctrl_text(hwnd, 1004), "120");
+            PostMessageW(hwnd, WM_COMMAND, IDOK as usize, 0);
+        });
+        let initial = [120; 5];
+        APP_STATE.with_borrow_mut(|state| {
+            let ActiveModal::Advanced(draft) = &mut state.as_mut().unwrap().modal else { unreachable!() };
+            draft.spacing = initial;
+        });
+        advanced_dialog::select_page(parent, 3);
+        SendMessageW(parent, WM_COMMAND, advanced_dialog::ID_SPACING as usize, 0);
+        APP_STATE.with_borrow(|state| {
+            let app = state.as_ref().unwrap();
+            let ActiveModal::Advanced(draft) = &app.modal else { unreachable!() };
+            assert_eq!(draft.spacing, [120, 120, 120, 120, 178]);
+            assert_eq!(app.user_cfg.advanced.spacing, saved_spacing);
+        });
+        let widths = [90, 91, 120, 145, 170];
+        APP_STATE.with_borrow_mut(|state| {
+            let ActiveModal::Advanced(draft) = &mut state.as_mut().unwrap().modal else { unreachable!() };
+            draft.spacing = widths;
+        });
+        let set_check = |key, checked: bool| {
+            let index = advanced::FIELDS[3].iter().position(|field| field.key == key).unwrap();
+            SendMessageW(GetDlgItem(parent, 2400 + index as i32), BM_SETCHECK, checked as usize, 0);
+        };
+        set_check(Setting::LargeIcons, true);
+        for (right, hidden, expected_mode, close) in [
+            (false, false, 2, IDOK), (true, false, 4, IDCANCEL), (true, true, 3, 0),
+            (false, false, 2, IDCANCEL),
+        ] {
+            set_check(Setting::TitleRight, right);
+            set_check(Setting::HideTitle, hidden);
+            let (result, received) = std::sync::mpsc::channel();
+            let linked_shots = shots.clone();
+            let expected_width = if expected_mode == 2 && close != IDOK { 185 } else { widths[expected_mode] };
+            queue(move |hwnd| {
+                let selection = SendMessageW(GetDlgItem(hwnd, 1003), CB_GETCURSEL, 0, 0);
+                let width = native_dialogs::get_ctrl_text(hwnd, 1004);
+                let before = linked_shots.join(format!("linked-{expected_mode}-{close}.png"));
+                capture(hwnd, &before);
+                native_dialogs::set_ctrl_text(hwnd, 1004, "185");
+                if close == IDOK {
+                    let after = linked_shots.join("linked-width-185.png");
+                    capture(hwnd, &after);
+                    let icon_x = |path: &Path| image::open(path).unwrap().to_rgb8().enumerate_pixels()
+                        .find(|(x, y, p)| (202..390).contains(x) && (40..77).contains(y)
+                            && p.0 == [45, 126, 176]).map(|(x, _, _)| x);
+                    result.send((selection, width, icon_x(&before).zip(icon_x(&after))
+                        .is_some_and(|(start, end)| end > start))).unwrap();
+                } else {
+                    result.send((selection, width, true)).unwrap();
+                }
+                if close == 0 { PostMessageW(hwnd, WM_CLOSE, 0, 0); }
+                else { PostMessageW(hwnd, WM_COMMAND, close as usize, 0); }
+            });
+            SendMessageW(parent, WM_COMMAND, advanced_dialog::ID_SPACING as usize, 0);
+            assert_eq!(received.try_recv().unwrap(),
+                (expected_mode as isize, expected_width.to_string(), true),
+                "必须读取尚未保存的外观选项，并带入匹配的宽度");
+            assert_ne!(windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(parent), 0);
+            APP_STATE.with_borrow(|state| {
+                let ActiveModal::Advanced(draft) = &state.as_ref().unwrap().modal else { unreachable!() };
+                assert_eq!(draft.spacing, [90, 91, 185, 145, 170]);
+            });
+        }
+        for close in [IDCANCEL, 0, IDOK] {
+            set_check(Setting::LargeIcons, true);
+            set_check(Setting::HideTitle, false);
+            set_check(Setting::TitleRight, true);
+            let (result, received) = std::sync::mpsc::channel();
+            let shot = shots.join(format!("bidirectional-{close}.png"));
+            queue(move |hwnd| {
+                let combo = GetDlgItem(hwnd, 1003);
+                SendMessageW(combo, CB_SETCURSEL, 0, 0);
+                SendMessageW(hwnd, WM_COMMAND, 1003 | ((CBN_SELCHANGE as usize) << 16), combo);
+                let options = advanced_dialog::read(parent, advanced::AdvancedSettings::default(), &[]).unwrap().0;
+                result.send(options.spacing_mode()).unwrap();
+                capture_full(parent, &shot);
+                if close == 0 { PostMessageW(hwnd, WM_CLOSE, 0, 0); }
+                else { PostMessageW(hwnd, WM_COMMAND, close as usize, 0); }
+            });
+            SendMessageW(parent, WM_COMMAND, advanced_dialog::ID_SPACING as usize, 0);
+            assert_eq!(received.try_recv().unwrap(), 0, "间距窗口切换样式时，外观表单应同步");
+            let options = advanced_dialog::read(parent, advanced::AdvancedSettings::default(), &[]).unwrap().0;
+            assert_eq!(options.spacing_mode(), if close == IDOK { 0 } else { 4 });
+        }
+        let index = advanced::FIELDS[3].iter().position(|field| field.key == Setting::ListOpacity).unwrap();
+        let slider = GetDlgItem(parent, 2400 + index as i32);
+        let mut class = [0u16; 64];
+        let length = GetClassNameW(slider, class.as_mut_ptr(), 64);
+        assert_eq!(String::from_utf16_lossy(&class[..length as usize]), "msctls_trackbar32");
+        assert_eq!(SendMessageW(slider, advanced_dialog::TBM_GETPOS, 0, 0), 100);
+        capture_full(parent, &shots.join("opacity-100.png"));
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_HOME, VK_RIGHT, VK_LEFT, VK_NEXT, VK_END};
+        for (key, value) in [(VK_HOME, 10), (VK_RIGHT, 11), (VK_NEXT, 21), (VK_LEFT, 20), (VK_END, 100)] {
+            SendMessageW(slider, WM_KEYDOWN, key as usize, 0);
+            SendMessageW(slider, WM_KEYUP, key as usize, 0);
+            assert_eq!(SendMessageW(slider, advanced_dialog::TBM_GETPOS, 0, 0), value);
+            let draft = advanced_dialog::read(parent, advanced::AdvancedSettings::default(), &[]).unwrap().0;
+            assert_eq!(draft.number(Setting::ListOpacity), value as u32);
+            if value == 20 {
+                assert_eq!(native_dialogs::get_ctrl_text(parent, 2013), "20%");
+                capture_full(parent, &shots.join("opacity-20.png"));
+            }
+        }
+        let mut thumb: RECT = std::mem::zeroed();
+        SendMessageW(slider, TBM_GETTHUMBRECT, 0, &mut thumb as *mut _ as LPARAM);
+        let x = (thumb.left + thumb.right) / 2;
+        let y = (thumb.top + thumb.bottom) / 2;
+        let mouse = |x: i32| (x as u16 as usize | ((y as u16 as usize) << 16)) as LPARAM;
+        SendMessageW(slider, WM_LBUTTONDOWN, 1, mouse(x));
+        let mut previous = 100;
+        for dx in [16, 40, 76] {
+            SendMessageW(slider, WM_MOUSEMOVE, 1, mouse(x - dx));
+            let value = SendMessageW(slider, advanced_dialog::TBM_GETPOS, 0, 0);
+            assert!(value < previous, "拖动时滑块应连续下降");
+            assert_eq!(native_dialogs::get_ctrl_text(parent, 2013), format!("{value}%"));
+            previous = value;
+        }
+        SendMessageW(slider, WM_MOUSEMOVE, 1, mouse(x - 35));
+        let final_value = SendMessageW(slider, advanced_dialog::TBM_GETPOS, 0, 0);
+        assert!(final_value > previous, "拖动反向时数值应回升");
+        SendMessageW(slider, WM_LBUTTONUP, 0, mouse(x - 35));
+        assert_eq!(SendMessageW(slider, advanced_dialog::TBM_GETPOS, 0, 0), final_value);
+        assert_paint_settles(parent, "列表透明度");
+        capture_full(parent, &shots.join("opacity-after-drag.png"));
+        APP_STATE.with_borrow(|state| assert_eq!(
+            state.as_ref().unwrap().user_cfg.advanced.number(Setting::ListOpacity), 100));
+        SendMessageW(parent, WM_CLOSE, 0, 0);
+        APP_STATE.with_borrow_mut(|state| {
+            let app = state.as_mut().unwrap();
+            let view = &mut app.categories[0].groups[0].view;
+            view.large_icons = Some(true);
+            view.title_right = Some(true);
+            view.spacing = Some(widths);
+        });
+        let (result, received) = std::sync::mpsc::channel();
+        queue(move |hwnd| {
+            result.send((SendMessageW(GetDlgItem(hwnd, 1003), CB_GETCURSEL, 0, 0),
+                native_dialogs::get_ctrl_text(hwnd, 1004))).unwrap();
+            let combo = GetDlgItem(hwnd, 1003);
+            SendMessageW(combo, CB_SETCURSEL, 0, 0);
+            SendMessageW(hwnd, WM_COMMAND, 1003 | ((CBN_SELCHANGE as usize) << 16), combo);
+            native_dialogs::set_ctrl_text(hwnd, 1004, "176");
+            PostMessageW(hwnd, WM_COMMAND, IDOK as usize, 0);
+        });
+        header_menu::run_column(0, 0, 0, header_menu::ColumnAction::Spacing);
+        assert_eq!(received.try_recv().unwrap(), (4, "170".into()));
+        APP_STATE.with_borrow(|state| {
+            let app = state.as_ref().unwrap();
+            let cat = &app.categories[0];
+            assert_eq!(cat.groups[0].view.spacing, Some([176, 91, 120, 145, 170]));
+            assert_eq!(cat.groups[0].view.settings(&app.user_cfg.advanced).spacing_mode(), 0);
+            let cells = renderer::compute_visible_shortcut_rects(&app.skin_cfg, 500, 700, cat,
+                &app.user_cfg.advanced, 0);
+            assert_eq!(cells.first().map(|cell| cell.3), Some(176),
+                "栏目里实际的快捷方式格宽应随当前小图标档位更新");
+        });
+        let mut defaults = advanced::AdvancedSettings::default();
+        defaults.set(Setting::HideTitle, "1".into());
+        for large in [false, true] {
+            defaults.set(Setting::LargeIcons, u8::from(large).to_string());
+            let (result, received) = std::sync::mpsc::channel();
+            let shot = shots.join(format!("default-width-large-{large}.png"));
+            queue(move |hwnd| {
+                capture_full(hwnd, &shot);
+                result.send(native_dialogs::get_ctrl_text(hwnd, 1004)).unwrap();
+                PostMessageW(hwnd, WM_COMMAND, IDCANCEL as usize, 0);
+            });
+            assert!(advanced_prompt::spacing(0, defaults.spacing, defaults.spacing_mode(), None).is_none());
+            assert_eq!(received.try_recv().unwrap(), "80", "默认格宽在隐藏标题时保持一致");
+        }
+    }
+    enable(false);
+    APP_STATE.with_borrow_mut(|state| *state = None);
 }

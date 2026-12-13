@@ -229,8 +229,6 @@ pub fn scan_skins(base_dir: &Path) -> Vec<SkinEntry> {
 pub struct UserConfig {
     /// 配置文件中期望的皮肤名称
     pub configured_skin: Option<String>,
-    /// 总在最上
-    pub always_on_top: bool,
     /// 钉在桌面
     pub pin_to_desktop: bool,
     /// 禁止移动
@@ -277,7 +275,6 @@ impl Default for UserConfig {
     fn default() -> Self {
         Self {
             configured_skin: Some("Windows Live Messenger(横排版)".to_string()),
-            always_on_top: true,
             pin_to_desktop: false,
             lock_move: false,
             enable_list: true,
@@ -321,9 +318,6 @@ impl UserConfig {
                 }
             }
 
-            if let Some(v) = map.get("AlwaysOnTop") {
-                cfg.always_on_top = parse_switch(v).unwrap_or(cfg.always_on_top);
-            }
             if let Some(v) = map.get("PinToDesktop") {
                 cfg.pin_to_desktop = parse_switch(v).unwrap_or(cfg.pin_to_desktop);
             }
@@ -385,7 +379,6 @@ impl UserConfig {
             "[Config]\r\n\
              ' 默认皮肤名称（若该皮肤目录不存在，则自动回退加载 skin 目录下的第一个皮肤）\r\n\
              Skin={}\r\n\
-             AlwaysOnTop={}\r\n\
              PinToDesktop={}\r\n\
              LockMove={}\r\n\
              EnableList={}\r\n\
@@ -395,7 +388,6 @@ impl UserConfig {
              WindowWidth={}\r\n\
              WindowHeight={}\r\n",
             skin_name.replace(['\r', '\n', '\0'], " "),
-            if self.always_on_top { 1 } else { 0 },
             if self.pin_to_desktop { 1 } else { 0 },
             if self.lock_move { 1 } else { 0 },
             if self.enable_list { 1 } else { 0 },
@@ -450,7 +442,7 @@ impl UserConfig {
 }
 
 /// 热键映射（仅读写 `user/hotkey.ini`）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HotkeyConfig {
     /// 有序保存 `(key_event, shortcut_id_or_action)`
     pub bindings: Vec<(String, crate::hotkeys::Binding)>,
@@ -626,4 +618,25 @@ mod recent_tests {
         assert!(UserConfig::load_from(&root).recent_item.is_none());
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn spacing_defaults_and_saved_widths_follow_each_icon_style() {
+    use crate::advanced::Key;
+
+    let root = std::env::temp_dir().join(format!("kstart-spacing-config-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("config.ini"), "[Spacing]\nWidth1=80\nWidth3=172\nWidth5=0\n").unwrap();
+
+    let mut config = UserConfig::load_from(&root);
+    assert_eq!(config.advanced.spacing, [80, 80, 172, 80, 140]);
+    for (large, expected) in [(false, 80), (true, 172), (false, 80)] {
+        config.advanced.set(Key::LargeIcons, u8::from(large).to_string());
+        config.save_config_to(&root, &Verification::default()).unwrap();
+        config = UserConfig::load_from(&root);
+        assert_eq!(config.advanced.spacing[config.advanced.spacing_mode()], expected);
+    }
+    assert_eq!(config.advanced.spacing, [80, 80, 172, 80, 140]);
+    fs::remove_dir_all(root).unwrap();
 }

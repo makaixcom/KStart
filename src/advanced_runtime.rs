@@ -158,8 +158,13 @@ pub unsafe fn command(hwnd: HWND, id: i32, notification: u32) -> bool {
             }
         }
         dialog::ID_SPACING => {
-            if let Some(spacing) = crate::advanced_prompt::spacing(hwnd, draft.spacing) {
+            let before = dialog::spacing_options(hwnd);
+            let [large, hidden, right] = before;
+            let mode = advanced::spacing_mode(large, hidden, right);
+            if let Some((spacing, _)) = crate::advanced_prompt::spacing(hwnd, draft.spacing, mode, Some(hwnd)) {
                 set_spacing(spacing);
+            } else {
+                dialog::set_spacing_options(hwnd, before);
             }
         }
         dialog::ID_BACKUP => {

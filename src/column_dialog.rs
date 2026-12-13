@@ -53,6 +53,13 @@ const SORT_PATH: i32 = 1831;
 const SORT_TIME: i32 = 1832;
 const ASCENDING: i32 = 1833;
 const DESCENDING: i32 = 1834;
+// windows-sys 0.52 未导出静态控件的 SS_OWNERDRAW 样式。
+const SS_OWNERDRAW: u32 = 0x000d;
+const SORT_CRITERION_FRAME: i32 = 1844;
+const SORT_DIRECTION_FRAME: i32 = 1845;
+const IMPORT_SEARCH_LABEL: i32 = 1840;
+const IMPORT_RANGE_LABEL: i32 = 1842;
+const IMPORT_TYPE_LABEL: i32 = 1843;
 const MIN_YES: i32 = 1835;
 const MIN_NO: i32 = 1836;
 const NORMAL_COLUMN: i32 = 1840;
@@ -355,37 +362,19 @@ unsafe fn populate(hwnd: HWND, state: &State) {
         };
         match &*dialog {
             Dialog::Sort { .. } => {
-                ctrl(
-                    hwnd,
-                    font,
-                    "BUTTON",
-                    "依据",
-                    0,
-                    BS_GROUPBOX as u32,
-                    20,
-                    20,
-                    248,
-                    52,
-                    -1,
-                );
+                let group_box = |id, label, y| {
+                    let frame = ctrl(hwnd, font, "STATIC", label, 0, SS_OWNERDRAW | WS_CLIPSIBLINGS,
+                        20, y, 248, 52, id);
+                    // 分组边框位于单选按钮下方，重绘时裁剪掉同级控件区域。
+                    SetWindowPos(frame, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                };
                 radio(hwnd, font, "标题", 46, 38, 62, SORT_TITLE, true, true);
                 radio(hwnd, font, "路径", 118, 38, 62, SORT_PATH, false, false);
                 radio(hwnd, font, "添加时间", 190, 38, 74, SORT_TIME, false, false);
-                ctrl(
-                    hwnd,
-                    font,
-                    "BUTTON",
-                    "方向",
-                    0,
-                    BS_GROUPBOX as u32,
-                    20,
-                    90,
-                    248,
-                    52,
-                    -1,
-                );
+                group_box(SORT_CRITERION_FRAME, "依据", 20);
                 radio(hwnd, font, "升序", 68, 108, 70, ASCENDING, true, true);
                 radio(hwnd, font, "降序", 156, 108, 70, DESCENDING, false, false);
+                group_box(SORT_DIRECTION_FRAME, "方向", 90);
                 button(hwnd, font, "确定", 114, 168, 72, 21, IDOK);
                 button(hwnd, font, "取消", 194, 168, 72, 21, IDCANCEL);
             }
@@ -627,9 +616,9 @@ unsafe fn populate_manager(hwnd: HWND, font: HFONT) {
         18,
         SEARCH_ICON,
     );
-    label(hwnd, font, "搜索快捷方式", 66, 60, 104, 1840);
+    label(hwnd, font, "搜索快捷方式", 66, 60, 104, IMPORT_SEARCH_LABEL);
     ctrl(hwnd, font, "STATIC", "", 0, 0x0010, 42, 84, 128, 2, 1841);
-    label(hwnd, font, "搜索范围:", 42, 100, 128, 1842);
+    label(hwnd, font, "搜索范围:", 42, 100, 128, IMPORT_RANGE_LABEL);
     let range = ctrl(
         hwnd,
         font,
@@ -657,7 +646,7 @@ unsafe fn populate_manager(hwnd: HWND, font: HFONT) {
         to_wide("选择文件夹...").as_ptr() as LPARAM,
     );
     SetWindowTextW(range, to_wide("C:\\").as_ptr());
-    label(hwnd, font, "搜索类型:", 42, 148, 128, 1843);
+    label(hwnd, font, "搜索类型:", 42, 148, 128, IMPORT_TYPE_LABEL);
     let pattern = ctrl(
         hwnd,
         font,
@@ -769,10 +758,10 @@ unsafe fn rebuild(hwnd: HWND) {
     }
     for id in [
         SEARCH_ICON,
-        1840,
+        IMPORT_SEARCH_LABEL,
         1841,
-        1842,
-        1843,
+        IMPORT_RANGE_LABEL,
+        IMPORT_TYPE_LABEL,
         RANGE,
         PATTERN,
         RECURSIVE,
@@ -1269,6 +1258,50 @@ unsafe fn poll(hwnd: HWND) {
     }
 }
 
+/// 导入页的标签与标签页是同级控件，背景应由标签页主题绘制。
+unsafe fn draw_import_background(tab: HWND, child: HWND, dc: HDC, clip: &RECT) -> bool {
+    if tab == 0 { return false; }
+    let saved = SaveDC(dc);
+    if saved == 0 { return false; }
+    IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
+    let mut origin = POINT { x: 0, y: 0 };
+    MapWindowPoints(tab, child, &mut origin, 1);
+    OffsetViewportOrgEx(dc, origin.x, origin.y, ptr::null_mut());
+    SendMessageW(tab, WM_PRINTCLIENT, dc as usize, PRF_CLIENT as LPARAM);
+    RestoreDC(dc, saved);
+    true
+}
+
+unsafe fn draw_sort_frame(draw: &DRAWITEMSTRUCT, font: HFONT) {
+    let dc = draw.hDC;
+    let area = draw.rcItem;
+    let background = GetSysColorBrush(COLOR_BTNFACE);
+    FillRect(dc, &area, background);
+    let saved = SaveDC(dc);
+    if saved == 0 { return; }
+    if font != 0 { SelectObject(dc, font); }
+    let mut caption = [0u16; 16];
+    GetWindowTextW(draw.hwndItem, caption.as_mut_ptr(), caption.len() as i32);
+    let mut size: RECT = mem::zeroed();
+    DrawTextW(dc, caption.as_ptr(), -1, &mut size, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+    let mut frame = area;
+    frame.top += size.bottom / 2;
+    if frame.top < frame.bottom {
+        FrameRect(dc, &frame, GetSysColorBrush(COLOR_3DSHADOW));
+    }
+    let mut label = RECT {
+        left: area.left + 8,
+        top: area.top,
+        right: (area.left + 8 + size.right).min(area.right),
+        bottom: (area.top + size.bottom).min(area.bottom),
+    };
+    FillRect(dc, &RECT { left: label.left - 2, right: label.right + 2, ..label }, background);
+    SetBkMode(dc, TRANSPARENT as i32);
+    SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
+    DrawTextW(dc, caption.as_ptr(), -1, &mut label, DT_SINGLELINE | DT_NOPREFIX);
+    RestoreDC(dc, saved);
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
     if msg == WM_INITDIALOG {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
@@ -1290,15 +1323,38 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         FillRect(wp as HDC, &rect, GetSysColorBrush(COLOR_BTNFACE));
         return 1;
     }
-    if msg == WM_CTLCOLORSTATIC {
-        SetTextColor(wp as HDC, 0);
-        SetBkColor(wp as HDC, GetSysColor(COLOR_BTNFACE));
-        return GetSysColorBrush(COLOR_BTNFACE);
+    if matches!(msg, WM_CTLCOLORSTATIC | WM_CTLCOLORBTN) {
+        let child = lp as HWND;
+        let dc = wp as HDC;
+        let tab = GetDlgItem(hwnd, TAB);
+        if tab != 0 && matches!(GetDlgCtrlID(child),
+            IMPORT_SEARCH_LABEL | IMPORT_RANGE_LABEL | IMPORT_TYPE_LABEL | RECURSIVE)
+        {
+            let mut area: RECT = mem::zeroed();
+            GetClientRect(child, &mut area);
+            if draw_import_background(tab, child, dc, &area) {
+                SetBkMode(dc, TRANSPARENT as i32);
+                SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
+                return GetStockObject(NULL_BRUSH);
+            }
+        }
+        if msg == WM_CTLCOLORSTATIC {
+            SetTextColor(dc, 0);
+            SetBkColor(dc, GetSysColor(COLOR_BTNFACE));
+            return GetSysColorBrush(COLOR_BTNFACE);
+        }
     }
     if msg == WM_DRAWITEM && !(lp as *const DRAWITEMSTRUCT).is_null() {
         let draw = &*(lp as *const DRAWITEMSTRUCT);
+        if matches!(draw.CtlID as i32, SORT_CRITERION_FRAME | SORT_DIRECTION_FRAME) {
+            draw_sort_frame(draw, state(hwnd).map_or(0, |state| state.font));
+            return 1;
+        }
         if draw.CtlID == SEARCH_ICON as u32 {
-            FillRect(draw.hDC, &draw.rcItem, GetSysColorBrush(COLOR_BTNFACE));
+            let tab = GetDlgItem(hwnd, TAB);
+            if !draw_import_background(tab, draw.hwndItem, draw.hDC, &draw.rcItem) {
+                FillRect(draw.hDC, &draw.rcItem, GetSysColorBrush(COLOR_BTNFACE));
+            }
             if let Ok(image) =
                 image::load_from_memory(crate::optional_icons::CTX_SEARCH)
             {
@@ -1308,7 +1364,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     image.height(),
                     image.pixels().map(|p| p.0).collect(),
                 );
-                let color = GetSysColor(COLOR_BTNFACE).to_le_bytes();
+                let pixel = GetPixel(draw.hDC, draw.rcItem.left, draw.rcItem.top);
+                let color = if pixel == CLR_INVALID { GetSysColor(COLOR_BTNFACE) } else { pixel };
+                let [r, g, b, _] = color.to_le_bytes();
                 crate::native_dialogs::blit_surface_on_bg(
                     draw.hDC,
                     &icon,
@@ -1316,7 +1374,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     0,
                     16,
                     16,
-                    [color[0], color[1], color[2]],
+                    [r, g, b],
                 );
             }
             return 1;

@@ -214,7 +214,7 @@ pub unsafe fn choose_icon(owner: HWND, icons: Vec<(String, RgbaSurface)>, curren
     let class = to_wide("KStartCategoryIconGrid");
     let instance = GetModuleHandleW(ptr::null());
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(grid_proc), hInstance: instance, lpszClassName: class.as_ptr(), ..mem::zeroed() });
-    let popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, class.as_ptr(), ptr::null(),
+    let popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), ptr::null(),
         WS_POPUP, x, y, width, total_height, owner, 0, instance, &grid as *const Grid as _);
     if popup == 0 { return None; }
     // 弹出面板与底部当前图标属于同一异形窗口，连接处不画横线。
