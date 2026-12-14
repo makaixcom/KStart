@@ -571,6 +571,7 @@ fn native_controls_and_editing_when_requested() {
             ("columns", ActiveModal::ColumnSort { selected_idx: 0, dragging_idx: None }, 0),
             ("search", ActiveModal::Search(SearchDialogState::new("程序".into())), 0),
         ] {
+            if std::env::var_os("KSTART_ABOUT_UI_ONLY").is_some() && name != "about" { continue; }
             show_centered_modal(modal);
             let hwnd = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
             assert_ne!(hwnd, 0);
@@ -613,26 +614,22 @@ fn native_controls_and_editing_when_requested() {
                     GetWindowRect(edit, &mut bounds);
                     MapWindowPoints(edit, 0, &mut client as *mut RECT as *mut POINT, 2);
                     assert_eq!(bounds.right - client.right - (client.left - bounds.left),
-                        dialog_scrollbars::WIDTH, "文本框应只为窄滚动条预留空间");
+                        GetSystemMetrics(SM_CXVSCROLL), "介绍框保留系统滚动条的完整宽度");
+                    assert_eq!(GetWindowLongW(GetDlgItem(hwnd, 1702), GWL_STYLE) as u32 & 0xf,
+                        BS_GROUPBOX as u32);
                     let original = native_dialogs::get_ctrl_text(hwnd, input);
                     native_dialogs::set_ctrl_text(hwnd, input, &format!("{original}{}", "\r\n滚动验证".repeat(30)));
-                    unsafe extern "system" fn find_bar(bar: HWND, lp: LPARAM) -> i32 {
-                        let (source, result) = &mut *(lp as *mut (HWND, HWND));
-                        if GetPropW(bar, to_wide(dialog_scrollbars::SOURCE).as_ptr()) == *source
-                            && GetWindowLongW(bar, GWL_STYLE) as u32 & SBS_VERT as u32 != 0 {
-                            *result = bar;
-                        }
-                        1
+                    for _ in 0..12 {
+                        SendMessageW(edit, WM_MOUSEWHEEL, ((-120i16 as u16 as usize) << 16) as usize, 0);
                     }
-                    let mut pair = (edit, 0 as HWND);
-                    EnumChildWindows(hwnd, Some(find_bar), &mut pair as *mut _ as LPARAM);
-                    assert_ne!(pair.1, 0, "文本框应有独立的窄原生滚动条");
-                    let mut bar_bounds: RECT = std::mem::zeroed();
-                    GetWindowRect(pair.1, &mut bar_bounds);
-                    assert_eq!(bar_bounds.right - bar_bounds.left, dialog_scrollbars::WIDTH);
-                    let top = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
-                    SendMessageW(hwnd, WM_VSCROLL, SB_LINEDOWN as usize, pair.1);
-                    assert!(SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > top);
+                    assert!(SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
+                    for command in [SB_LINEDOWN, SB_PAGEDOWN, SB_BOTTOM, SB_LINEUP, SB_PAGEUP, SB_TOP] {
+                        SendMessageW(edit, WM_VSCROLL, command as usize, 0);
+                        assert_paint_settles(hwnd, "about-scroll");
+                        let line = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+                        if command == SB_TOP { assert_eq!(line, 0); }
+                        if command == SB_BOTTOM { assert!(line > 0); }
+                    }
                     native_dialogs::set_ctrl_text(hwnd, input, &original);
                     let text = native_dialogs::get_ctrl_text(hwnd, input);
                     SendMessageW(edit, WM_CHAR, b'X' as usize, 0);

@@ -145,7 +145,7 @@ pub(crate) unsafe fn create_classic_ctrl(
     if ctrl != 0 && cls.eq_ignore_ascii_case("EDIT") {
         windows_sys::Win32::UI::Shell::SetWindowSubclass(ctrl, Some(edit_proc), 0x4b5345, 0);
     }
-    if ![ID_SKIN_LIST, ID_SKIN_AUTHOR_EDIT].contains(&id)
+    if ![ID_SKIN_LIST, ID_SKIN_AUTHOR_EDIT, crate::about_dialog::INTRO].contains(&id)
         && ["EDIT", "LISTBOX", "SysListView32"].iter().any(|class| cls.eq_ignore_ascii_case(class)) {
         crate::dialog_scrollbars::install(ctrl);
     }

@@ -93,3 +93,7 @@ cargo test --offline search_hotkey_preserves_main_visibility_when_requested -- -
 ### 横排间距预览与列表透明度回归
 
 设置 `KSTART_SPACING_OPACITY_UI_BASE` 为含公共资源的隔离目录，运行 `cargo test --offline --bin kstart spacing_preview_and_opacity_slider_when_requested -- --nocapture --test-threads=1`。通过高级设置打开间距预览，检查五种样式的图标、独立间距和确认回填，覆盖未提交的大图标复选框切换、内层样式回写、宽度联动及取消和关闭恢复；检查透明度滑块的键盘步进、上下限、连续拖动和反向拖动，以及标签和草稿同步。截图在 `spacing-opacity-shots/`，交互通过窗口消息模拟。
+
+### 关于窗口介绍区回归
+
+设置 `KSTART_NATIVE_UI_BASE` 为含资源和隔离数据的目录，并设置 `KSTART_ABOUT_UI_ONLY=1`，运行 `cargo test --offline --bin kstart native_controls_and_editing_when_requested -- --nocapture --test-threads=1`。检查联系分组框、只读 EDIT、系统滚动条宽度、连续滚轮、上下行与翻页及边界、缩放和关闭，查看 `native-shots/about.png` 及 `about-frame.png`。此项使用窗口消息模拟，不代表物理鼠标拖动验收。

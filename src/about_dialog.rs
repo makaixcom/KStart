@@ -11,7 +11,7 @@ const BANNER: i32 = 1700;
 const LINKS: i32 = 1701;
 // SysLink 透明绘制，避免联系我们区域出现独立的白色底块。
 const LWS_TRANSPARENT: u32 = 0x1000;
-const INTRO: i32 = 1703;
+pub const INTRO: i32 = 1703;
 
 pub unsafe fn populate(hwnd: HWND, font: HFONT) {
     // 插画窗口单独启用合成绘制，不能扩散到全部原生控件弹窗。
@@ -26,14 +26,17 @@ pub unsafe fn populate(hwnd: HWND, font: HFONT) {
         0, 0, 160, 18, 350, 20, -1);
     create_ctrl(hwnd, font, "STATIC", "藏鲸阁软件工作室 版权所有(C)",
         0, 0, 160, 43, 350, 20, -1);
-    create_ctrl(hwnd, font, "STATIC", "联系我们", 0, 0, 155, 74, 355, 20, -1);
+    let contact = create_ctrl(hwnd, font, "BUTTON", "联系我们", WS_EX_TRANSPARENT, BS_GROUPBOX as u32,
+        155, 74, 355, 82, 1702);
+    SetWindowPos(contact, HWND_BOTTOM, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     create_ctrl(hwnd, font, "SysLink",
         "主页: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>\r\n网盘: <a href=\"http://www.makaix.com\">http://www.makaix.com</a>\r\nGitHub: <a href=\"https://github.com/makaixcom/KStart\">https://github.com/makaixcom/KStart</a>",
-        0, WS_TABSTOP | LWS_TRANSPARENT, 170, 96, 325, 70, LINKS);
-    create_ctrl(hwnd, font, "STATIC", "软件介绍:", 0, 0, 155, 190, 355, 20, -1);
+        0, WS_TABSTOP | LWS_TRANSPARENT, 170, 96, 325, 54, LINKS);
+    create_ctrl(hwnd, font, "STATIC", "软件介绍:", 0, 0, 155, 166, 355, 20, -1);
     create_ctrl(hwnd, font, "EDIT", DESCRIPTION, WS_EX_CLIENTEDGE,
         WS_TABSTOP | WS_VSCROLL | (ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY) as u32,
-        155, 214, 355, 154, INTRO);
+        155, 190, 355, 178, INTRO);
     create_ctrl(hwnd, font, "BUTTON", "检查升级", 0, WS_TABSTOP,
         310, 374, 98, 26, crate::update::CHECK);
     create_ctrl(hwnd, font, "BUTTON", "关闭", 0, WS_TABSTOP | BS_DEFPUSHBUTTON as u32,

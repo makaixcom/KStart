@@ -3906,6 +3906,13 @@ unsafe extern "system" fn native_modal_wnd_proc(
             1
         }
         WM_CTLCOLORSTATIC | windows_sys::Win32::UI::WindowsAndMessaging::WM_CTLCOLORBTN => {
+            // 只读介绍框沿用编辑区白底，避免继承静态标签背景。
+            if lparam != 0 && GetDlgItem(hwnd, about_dialog::INTRO) == lparam as HWND {
+                use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, COLOR_WINDOWTEXT, SetBkColor};
+                SetBkColor(wparam as HDC, GetSysColor(COLOR_WINDOW));
+                SetTextColor(wparam as HDC, GetSysColor(COLOR_WINDOWTEXT));
+                return GetSysColorBrush(COLOR_WINDOW) as LRESULT;
+            }
             if GetDlgItem(hwnd, native_dialogs::ID_SKIN_LIST) != 0 {
                 SetBkMode(wparam as HDC, TRANSPARENT as i32);
                 SetTextColor(wparam as HDC, GetSysColor(COLOR_BTNTEXT));
