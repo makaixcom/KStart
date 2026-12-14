@@ -79,7 +79,7 @@ fn navigation_frame(label: &str) -> Frame {
         if dc == 0 || font == 0 {
             if font != 0 { DeleteObject(font); }
             if dc != 0 { DeleteDC(dc); }
-            let mut fallback = frame(label, false, None, None);
+            let mut fallback = frame(label, false, None, None, WIDTH);
             for text in &mut fallback.texts { text.bold = false; }
             return fallback;
         }
@@ -119,7 +119,13 @@ fn navigation_frame(label: &str) -> Frame {
     }
 }
 
-fn frame(label: &str, standard: bool, icon: Option<&RgbaSurface>, bytes: Option<u64>) -> Frame {
+fn frame(
+    label: &str,
+    standard: bool,
+    icon: Option<&RgbaSurface>,
+    bytes: Option<u64>,
+    max_width: i32,
+) -> Frame {
     let mut fields = label.splitn(3, '\n');
     let title = fields.next().unwrap_or("");
     let path = fields.next().unwrap_or("");
@@ -148,20 +154,24 @@ fn frame(label: &str, standard: bool, icon: Option<&RgbaSurface>, bytes: Option<
         }
         Frame { canvas, texts }
     } else {
-        let width = label.lines().map(crate::renderer::estimate_text_px_width).max().unwrap_or(0)
-            .saturating_add(24).clamp(80, WIDTH);
+        let base_width = label.lines().map(crate::renderer::estimate_text_px_width).max().unwrap_or(0)
+            .saturating_add(24).clamp(80, WIDTH).min(max_width);
+        let path_width = crate::gdi_renderer::measure_default_text_width(path)
+            .unwrap_or_else(|| crate::renderer::estimate_text_px_width(path));
+        let width = base_width.max(path_width.saturating_add(24)).min(max_width);
+        // 提示框因路径扩宽时，标题和备注仍沿用原有的折行宽度。
+        let wrap_width = (base_width - 20).max(1);
         let mut y = 7;
-        for line in crate::renderer::wrap_tooltip_line(title, width - 20) {
-            texts.push(text(line, 10, y, width - 20, true, ink)); y += 18;
+        for line in crate::renderer::wrap_tooltip_line(title, wrap_width) {
+            texts.push(text(line, 10, y, wrap_width, true, ink)); y += 18;
         }
-        for line in crate::renderer::wrap_tooltip_line(path, width - 20) {
-            texts.push(text(line, 10, y, width - 20, false, ink)); y += 18;
-        }
+        texts.push(text(path.into(), 10, y, (width - 20).max(1), false, ink));
+        y += 18;
         let separator = y + 3;
         if !remark.is_empty() {
             y += 10;
-            for line in crate::renderer::wrap_tooltip_line(remark, width - 20).into_iter().take(8) {
-                texts.push(text(line, 10, y, width - 20, false, ink)); y += 18;
+            for line in crate::renderer::wrap_tooltip_line(remark, wrap_width).into_iter().take(8) {
+                texts.push(text(line, 10, y, wrap_width, false, ink)); y += 18;
             }
         }
         let mut canvas = Canvas::new(width, y + 7);
@@ -201,14 +211,24 @@ pub unsafe fn sync(owner: HWND) {
     let Some((x, y, label, kind)) = desired else { return; };
     let bytes = label.split('\n').nth(1).and_then(|path| std::fs::metadata(path).ok())
         .filter(|meta| meta.is_file()).map(|meta| meta.len());
-    let view = if navigation { navigation_frame(&label) } else { frame(&label, kind == 1, icon.as_ref(), bytes) };
-    let (width, height) = (view.canvas.width, view.canvas.height);
     let mut origin = POINT { x, y };
     ClientToScreen(owner, &mut origin);
     let anchor = RECT { left: origin.x, top: origin.y, right: origin.x + 1, bottom: origin.y + 1 };
     let mut monitor: MONITORINFO = mem::zeroed();
     monitor.cbSize = mem::size_of::<MONITORINFO>() as u32;
-    if GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mut monitor) != 0 {
+    let has_work_area = GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &mut monitor) != 0;
+    let max_width = if has_work_area {
+        (monitor.rcWork.right - monitor.rcWork.left).max(1)
+    } else {
+        WIDTH
+    };
+    let view = if navigation {
+        navigation_frame(&label)
+    } else {
+        frame(&label, kind == 1, icon.as_ref(), bytes, max_width)
+    };
+    let (width, height) = (view.canvas.width, view.canvas.height);
+    if has_work_area {
         origin.x = origin.x.clamp(monitor.rcWork.left, (monitor.rcWork.right - width).max(monitor.rcWork.left));
         origin.y = origin.y.clamp(monitor.rcWork.top, (monitor.rcWork.bottom - height).max(monitor.rcWork.top));
     }
@@ -253,6 +273,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, message: u32, wparam: WPARAM, lpa
 mod tests {
     use super::*;
     use crate::{advanced_window, AppState, renderer, dialog_tests};
+
+    const EXAMPLE_PATH: &str = r"C:\Program Files\Sangfor\Ingress3.0.7\Ingress.exe";
 
     unsafe fn hover(owner: HWND, target: HitTarget) {
         let (x, y) = APP_STATE.with(|cell| {
@@ -389,6 +411,7 @@ mod tests {
         let base = std::path::PathBuf::from(base);
         let mut app = AppState::new(base.clone(), ActivePopupMenu::None).unwrap();
         for key in [Key::AutoHide, Key::FocusOnHover, Key::HoverSwitch] { app.user_cfg.advanced.set(key, "0".into()); }
+        app.user_cfg.advanced.set(Key::Tooltips, "2".into());
         app.categories[0].name = "测试分类甲".into();
         app.categories[0].groups.truncate(1);
         app.categories[0].groups[0].items.truncate(4);
@@ -474,16 +497,31 @@ mod tests {
                 let mut guard = cell.try_borrow_mut().unwrap(); let app = guard.as_mut().unwrap();
                 assert!(hover_content(app).is_none());
                 assert_eq!(app.advanced_window.tooltip_hwnd, 0);
-                app.user_cfg.advanced.set(Key::Tooltips, "0".into());
+                let item = &mut app.categories[1].groups[0].items[0];
+                item.name = "认证助手".into();
+                item.target_kind = crate::targets::TargetKind::File;
+                item.target_path = EXAMPLE_PATH.into();
+                item.remark = "这是备注\n第二行备注".into();
             });
             for mode in [0, 1] {
                 APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().user_cfg.advanced.set(Key::Tooltips, mode.to_string()));
                 hover(owner, HitTarget::ShortcutItem(0));
                 let label = APP_STATE.with(|cell| hover_content(cell.try_borrow().unwrap().as_ref().unwrap()).unwrap().1);
                 let shortcut_tip = shown(&label);
+                assert_eq!(GetForegroundWindow(), foreground, "快捷方式提示不能抢焦点");
                 APP_STATE.with(|cell| assert_eq!(cell.try_borrow().unwrap().as_ref().unwrap().advanced_window.shown_tooltip.as_ref().unwrap().3, mode));
-                if mode == 1 {
-                    GetWindowRect(shortcut_tip, &mut tip_rect);
+                GetWindowRect(shortcut_tip, &mut tip_rect);
+                if mode == 0 {
+                    assert!(tip_rect.left >= monitor.rcWork.left && tip_rect.right <= monitor.rcWork.right);
+                    FRAME.with(|slot| {
+                        let slot = slot.borrow();
+                        let view = slot.as_ref().unwrap();
+                        assert_eq!(view.texts[1].text, EXAMPLE_PATH);
+                        assert_eq!(view.texts[2].text, "这是备注");
+                    });
+                    dialog_tests::assert_paint_settles(shortcut_tip, "简单快捷方式提示");
+                    dialog_tests::capture_full(shortcut_tip, &base.join("shortcut-tooltip.png"));
+                } else {
                     assert_eq!(tip_rect.bottom - tip_rect.top, 200, "标准快捷方式提示保留原有卡片布局");
                 }
             }
@@ -495,11 +533,21 @@ mod tests {
     }
 
     #[test]
-    fn modes_have_a_fixed_maximum_width_and_distinct_layouts() {
-        let label = format!("软件标题\nD:\\{}\\app.exe\n多行备注", "很长的路径".repeat(12));
-        let simple = frame(&label, false, None, None);
-        let standard = frame(&label, true, None, Some(1_048_576));
-        assert!(simple.canvas.width <= WIDTH);
+    fn simple_path_uses_one_line_within_the_work_area() {
+        let label = format!("认证助手\n{EXAMPLE_PATH}\n这是备注\n第二行备注");
+        let simple = frame(&label, false, None, None, 1000);
+        let path_width = crate::gdi_renderer::measure_default_text_width(EXAMPLE_PATH).unwrap();
+        assert!(simple.texts[1].w >= path_width);
+        assert!(simple.canvas.width > WIDTH);
+        assert_eq!(simple.texts.len(), 4);
+        assert_eq!(simple.texts[1].text, EXAMPLE_PATH);
+        assert!(!simple.texts[1].multiline);
+        let narrow = frame(&label, false, None, None, 160);
+        assert_eq!(narrow.canvas.width, 160);
+        assert!(narrow.texts[1].w < path_width);
+        assert_eq!(narrow.texts[1].text, EXAMPLE_PATH);
+        assert_eq!(narrow.texts[2].text, "这是备注");
+        let standard = frame(&label, true, None, Some(1_048_576), 1000);
         assert_eq!((standard.canvas.width, standard.canvas.height), (WIDTH, 200));
         assert!(simple.texts.iter().any(|text| text.text.contains("备注")));
         assert!(standard.texts.iter().any(|text| text.text.contains("1.0 MB")));
@@ -508,8 +556,8 @@ mod tests {
             std::fs::create_dir_all(&directory).unwrap();
             let icon = RgbaSurface::load_file(std::path::Path::new(concat!(
                 env!("CARGO_MANIFEST_DIR"), "/assets/icons/app_7zfm.png")));
-            for (name, standard) in [("simple.png", false), ("standard.png", true)] {
-                let preview = frame("7zFM\nE:\\soft\\7-Zip\\7zFM.exe\n这是备注\n第二行备注", standard, icon.as_ref(), Some(3_400_000));
+            let standard = frame(&label, true, icon.as_ref(), Some(1_048_576), 1000);
+            for (name, preview) in [("simple.png", simple), ("narrow.png", narrow), ("standard.png", standard)] {
                 let pixels = crate::blit_canvas_with_gdi_texts(&preview.canvas, &preview.texts,
                     None, 0, true, None).unwrap();
                 crate::save_bgra_to_png(preview.canvas.width as u32, preview.canvas.height as u32,

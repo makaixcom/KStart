@@ -60,6 +60,36 @@ impl Drop for FontCache {
 }
 thread_local! { static FONTS: RefCell<FontCache> = RefCell::default(); }
 
+const DEFAULT_FACE: &str = "宋体";
+const DEFAULT_HEIGHT: i32 = -12;
+
+pub(crate) fn measure_default_text_width(text: &str) -> Option<i32> {
+    FONTS.with(|cache| unsafe {
+        let font = cache.try_borrow_mut().ok()?.get(DEFAULT_FACE, DEFAULT_HEIGHT, false);
+        let dc = CreateCompatibleDC(0);
+        if dc == 0 {
+            return None;
+        }
+        let old_font = SelectObject(dc, font);
+        if old_font == 0 {
+            DeleteDC(dc);
+            return None;
+        }
+        let wide = to_wide(text);
+        let mut bounds: RECT = std::mem::zeroed();
+        let measured = DrawTextW(
+            dc,
+            wide.as_ptr(),
+            (wide.len() - 1) as i32,
+            &mut bounds,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        SelectObject(dc, old_font);
+        DeleteDC(dc);
+        (measured != 0).then_some(bounds.right)
+    })
+}
+
 /// 通用 GDI DIBSection + 12px 宋体光栅化与呈现函数（供主窗体与独立弹窗共同复用）
 pub(crate) fn blit_canvas_with_gdi_texts(
     canvas: &Canvas,
@@ -115,8 +145,8 @@ pub(crate) fn blit_canvas_with_gdi_texts(
             std::slice::from_raw_parts_mut(bits_ptr as *mut u32, pixel_count)
                 .copy_from_slice(&canvas.buffer[..pixel_count]);
 
-            let hfont_normal = font_cache.get("宋体", -12, false);
-            let hfont_bold = font_cache.get("宋体", -12, true);
+            let hfont_normal = font_cache.get(DEFAULT_FACE, DEFAULT_HEIGHT, false);
+            let hfont_bold = font_cache.get(DEFAULT_FACE, DEFAULT_HEIGHT, true);
 
             SetBkMode(mem_dc, TRANSPARENT as i32);
             let old_font = SelectObject(mem_dc, hfont_normal as _);
