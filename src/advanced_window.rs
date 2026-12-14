@@ -508,7 +508,7 @@ pub unsafe fn tray_click(hwnd: HWND, event: u32) {
             app.user_cfg.advanced.enabled(Key::TrayClickShowsList),
             app.user_cfg.advanced.enabled(Key::TrayStart))))).unwrap_or(false);
     if !allow { return; }
-    restore_docked(hwnd);
+    // 托盘菜单独立置顶，不得为打开菜单展开主窗口；真正显示列表由 activate_main 处理。
     let mut pointer = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pointer);
     let menu = APP_STATE.with(|cell| {

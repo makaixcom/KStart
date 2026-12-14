@@ -136,9 +136,28 @@ fn live_messenger_toolbar_actions_when_requested() {
             }
         }
         APP_STATE.with(|cell| assert_eq!(cell.try_borrow().unwrap().as_ref().unwrap().categories[0].groups.len(), 2));
+        // 所有皮肤菜单共用置顶机制，不能随主窗口的普通层级退到任务栏下面。
+        for (index, menu) in [ActivePopupMenu::MainMenu, ActivePopupMenu::SearchMode,
+            ActivePopupMenu::SkinQuickMenu, ActivePopupMenu::Recent { x: 20, y: 20 },
+            ActivePopupMenu::Plugins { count: 20 },
+            ActivePopupMenu::ContextMenu { x: 20, y: 20 },
+            ActivePopupMenu::ColumnMenu { x: 20, y: 20, category: 0, group: 0 },
+            ActivePopupMenu::CategoryMenu { x: 20, y: 20, category: 0 },
+            ActivePopupMenu::ItemMenu { x: 20, y: 20, target_shortcut: 0 },
+            ActivePopupMenu::TrayStart { category: 0, count: 20, x: 100, y: 100 }].into_iter().enumerate() {
+            APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().popup_menu = menu);
+            popup::sync(main);
+            let hwnd = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture();
+            assert!(popup::is_popup_window(hwnd), "菜单未显示：{menu:?}");
+            assert_ne!(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0, "{menu:?}");
+            assert_ordinary_window(main, "菜单不能将主窗口置顶");
+            capture_full(hwnd, &shots.join(format!("popup-{index}.png")));
+            popup::dismiss(main);
+            assert_eq!(IsWindow(hwnd), 0);
+        }
         // 托盘菜单脱离主窗口显示，打开时仍可取得焦点并通过 Esc 关闭。
         APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().popup_menu = ActivePopupMenu::MainMenu);
-        popup::sync_from_tray(main, POINT { x: 100, y: 100 });
+        popup::sync_from_tray(main, POINT { x: GetSystemMetrics(SM_CXSCREEN) - 8, y: GetSystemMetrics(SM_CYSCREEN) - 8 });
         let mut tray_menu: HWND = 0;
         unsafe extern "system" fn find_tray_menu(hwnd: HWND, value: LPARAM) -> i32 {
             if popup::is_popup_window(hwnd) {
@@ -150,11 +169,31 @@ fn live_messenger_toolbar_actions_when_requested() {
         EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(),
             Some(find_tray_menu), &mut tray_menu as *mut HWND as LPARAM);
         assert_eq!(GetWindow(tray_menu, GW_OWNER), 0);
-        assert_ordinary_window(tray_menu, "托盘菜单");
+        assert_ne!(GetWindowLongW(tray_menu, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST, 0, "托盘菜单必须置顶");
         foreground_for_close_test(tray_menu);
+        let mut tray_rect: RECT = std::mem::zeroed();
+        assert_ne!(GetWindowRect(tray_menu, &mut tray_rect), 0);
+        assert!(tray_rect.right <= GetSystemMetrics(SM_CXSCREEN));
+        assert!(tray_rect.bottom <= GetSystemMetrics(SM_CYSCREEN));
+        assert_eq!(WindowFromPoint(POINT { x: tray_rect.left + 5, y: tray_rect.bottom - 5 }), tray_menu,
+            "右下角菜单必须实际位于任务栏前方并可命中");
         capture_full(tray_menu, &shots.join("tray-menu.png"));
         SendMessageW(tray_menu, WM_KEYDOWN, 0x1b, 0);
         assert_eq!(IsWindow(tray_menu), 0);
+        // 走真实托盘消息入口，不能只直接创建菜单而漏掉入口中的主窗口恢复操作。
+        for state in ["hidden", "minimized", "docked", "expanded"] {
+            prepare_close_state(main, state);
+            let before = close_main_snapshot(main);
+            SendMessageW(main, advanced_window::TRAY_MESSAGE, 0, WM_RBUTTONUP as LPARAM);
+            let menu = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture();
+            assert!(popup::is_popup_window(menu));
+            assert_eq!(close_main_snapshot(main), before, "托盘右键不能改变主窗口状态：{state}");
+            assert_ne!(GetForegroundWindow(), main, "托盘右键不能激活主窗口：{state}");
+            capture_full(menu, &shots.join(format!("tray-preserve-{state}.png")));
+            SendMessageW(menu, WM_KEYDOWN, 0x1b, 0);
+            assert_eq!(close_main_snapshot(main), before, "关闭托盘菜单保留状态：{state}");
+            assert_ne!(GetForegroundWindow(), main, "关闭托盘菜单不能激活主窗口：{state}");
+        }
         assert_paint_settles(main, "工具栏按钮回归后主界面");
         capture_full(main, &shots.join("main-toolbar.png"));
         DestroyWindow(main);
