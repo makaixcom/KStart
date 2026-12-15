@@ -2510,6 +2510,26 @@ unsafe extern "system" fn main_wnd_proc(
         WM_LBUTTONDBLCLK => {
             let x = lparam as i16 as i32;
             let y = (lparam >> 16) as i16 as i32;
+            let modal = APP_STATE.with(|cell| {
+                let mut guard = cell.try_borrow_mut().ok()?;
+                let app = guard.as_mut()?;
+                if hit_test_main(x, y, app.user_cfg.window_width, app.user_cfg.window_height,
+                    &app.skin_cfg, &app.skin_assets, &app.categories, app.active_category,
+                    &app.user_cfg.advanced, app.advanced_window.shortcut_scroll) != HitTarget::ListBlank {
+                    return None;
+                }
+                // 与右键菜单共用新建草稿和保存路径，释放状态借用后再打开窗口。
+                let index = build_context_menu_items().iter()
+                    .position(|item| item.action == ContextMenuAction::CustomAddOrEdit)?;
+                app.down_target = HitTarget::None;
+                handle_context_menu_action(app, index).0
+            });
+            if let Some(modal) = modal {
+                ReleaseCapture();
+                popup::sync(hwnd);
+                show_centered_modal(modal);
+                return 0;
+            }
             let item = APP_STATE.with(|cell| {
                 let guard = cell.try_borrow().ok()?;
                 let app = guard.as_ref()?;
@@ -2569,7 +2589,7 @@ unsafe extern "system" fn main_wnd_proc(
                         let up_target = if from_popup {
                             let Some(window) = app.popup_window else { return; };
                             window.hit((mx, my), app.menu_scroll, app.skins.len())
-                        } else { hit_test_main(
+                        } else { (if app.dragging_shortcut.is_some() { renderer::hit_test_main_for_drag } else { hit_test_main })(
                             mx,
                             my,
                             app.user_cfg.window_width,

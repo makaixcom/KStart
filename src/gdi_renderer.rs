@@ -64,8 +64,12 @@ const DEFAULT_FACE: &str = "宋体";
 const DEFAULT_HEIGHT: i32 = -12;
 
 pub(crate) fn measure_default_text_width(text: &str) -> Option<i32> {
+    measure_text_width(text, &advanced::FontSetting::default())
+}
+
+pub(crate) fn measure_text_width(text: &str, setting: &advanced::FontSetting) -> Option<i32> {
     FONTS.with(|cache| unsafe {
-        let font = cache.try_borrow_mut().ok()?.get(DEFAULT_FACE, DEFAULT_HEIGHT, false);
+        let font = cache.try_borrow_mut().ok()?.get(&setting.face, -(setting.points.clamp(5, 48) * 96 / 72), false);
         let dc = CreateCompatibleDC(0);
         if dc == 0 {
             return None;

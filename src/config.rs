@@ -276,7 +276,7 @@ mod position_tests {
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
-            configured_skin: Some("Windows Live Messenger(横排版)".to_string()),
+            configured_skin: Some("LiveMessenger(搜索版)".to_string()),
             always_on_top: false,
             pin_to_desktop: false,
             lock_move: false,
@@ -445,7 +445,7 @@ impl UserConfig {
                 return Some(idx);
             }
         }
-        Some(0)
+        Some(skins.iter().position(|skin| skin.name == "LiveMessenger(搜索版)").unwrap_or(0))
     }
 }
 
@@ -647,4 +647,26 @@ fn spacing_defaults_and_saved_widths_follow_each_icon_style() {
     }
     assert_eq!(config.advanced.spacing, [80, 80, 172, 80, 140]);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn default_search_skin_exists_loads_and_preserves_saved_choice() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let skins = scan_skins(root);
+    let target = skins.iter().position(|s| s.name == "LiveMessenger(搜索版)").expect("默认搜索皮肤必须随程序提供");
+    let cfg = crate::skin_parser::SkinConfig::load_from_ini(&skins[target].setup_ini_path).unwrap();
+    crate::skin_assets::SkinAssets::load(&skins[target].dir_path, &cfg).unwrap();
+    let mut config = UserConfig::default();
+    assert_eq!(config.resolve_active_skin_index(&skins), Some(target));
+    for name in [None, Some(String::new()), Some("不存在的皮肤".into())] {
+        config.configured_skin = name;
+        assert_eq!(config.resolve_active_skin_index(&skins), Some(target));
+    }
+    config.configured_skin = Some(skins[0].name.clone());
+    assert_eq!(config.resolve_active_skin_index(&skins), Some(0));
+    config.configured_skin = None;
+    let others: Vec<_> = skins.into_iter().filter(|s| s.name != "LiveMessenger(搜索版)").collect();
+    assert_eq!(config.resolve_active_skin_index(&others), Some(0));
+    assert_eq!(config.resolve_active_skin_index(&[]), None);
 }

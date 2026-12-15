@@ -97,3 +97,15 @@ cargo test --offline search_hotkey_preserves_main_visibility_when_requested -- -
 ### 关于窗口介绍区回归
 
 设置 `KSTART_NATIVE_UI_BASE` 为含资源和隔离数据的目录，并设置 `KSTART_ABOUT_UI_ONLY=1`，运行 `cargo test --offline --bin kstart native_controls_and_editing_when_requested -- --nocapture --test-threads=1`。检查联系分组框、只读 EDIT、系统滚动条宽度、连续滚轮、上下行与翻页及边界、缩放和关闭，查看 `native-shots/about.png` 及 `about-frame.png`。此项使用窗口消息模拟，不代表物理鼠标拖动验收。
+
+### 升级说明滚动条回归
+
+设置 `KSTART_UPDATE_UI=1`、`KSTART_UPDATE_SHOT` 为临时 PNG 路径，运行 `cargo test --offline --bin kstart native_update_dialog_when_requested -- --nocapture --test-threads=1`。检查 6000 行中文说明完整性、只读和选择、系统滚动条宽度、连续滚轮、行及翻页和上下边界、长短内容切换、放大缩小、下载状态隐藏滚动条及发布页按钮可用；查看指定截图及同目录 `update-progress.png`。测试运行真实消息循环并检查空闲绘制收敛，使用窗口消息模拟，不代表物理鼠标拖动验收。
+
+### 快捷方式空白处双击回归
+
+设置 `KSTART_BLANK_ADD_UI_BASE` 为包含皮肤和资源的隔离目录，运行 `cargo test --offline --bin kstart blank_double_click_custom_add_when_requested -- --nocapture --test-threads=1`。重放单击、双击、松手，检查当前分类及非首栏目、自定义添加草稿、取消、关闭和确定后的持久化，查看目录下 `blank-double-click.png`。测试使用窗口消息模拟，不代表物理鼠标双击实测。
+
+快捷方式空白回归同时覆盖 PixPin 短名称右侧原整格命中位置：检查 ListBlank、箭头、无提示及双击新建，查看 pixpin-right-blank.png。运行 short_name_does_not_make_cell_padding_clickable 覆盖五种布局及两档字体，运行 shortcut_feedback_matches_hover_and_insertion_cells 检查拖放仍使用整格。
+
+默认皮肤回归：运行 default_search_skin_exists_loads_and_preserves_saved_choice，检查发行资源中 LiveMessenger(搜索版) 的发现、配置与贴图加载，缺省/空值/无效配置的默认选择、已存选择优先、默认皮肤缺失及皮肤列表为空时的回退。首次启动截图使用没有 user 配置的隔离目录。

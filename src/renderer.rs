@@ -507,6 +507,41 @@ mod spacing_tests {
     use super::*;
 
     #[test]
+    fn short_name_does_not_make_cell_padding_clickable() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let skin = root.join("skin/LiveMessenger(搜索版)");
+        let cfg = SkinConfig::load_from_ini(&skin.join("Setup.ini")).unwrap();
+        let assets = SkinAssets::load(&skin, &cfg).unwrap();
+        let mut categories = crate::model::AppDataStore::default_store()
+            .build_runtime_tree(root, &Default::default(), &Default::default());
+        categories[0].groups[0].items[0].name = "PixPin".into();
+        for (large, hidden, right) in [(false,false,false), (false,true,false),
+            (true,false,false), (true,true,false), (true,false,true)] {
+            for points in [9, 14] {
+                let mut settings = AdvancedSettings::default();
+                settings.set(Setting::LargeIcons, large.to_string());
+                settings.set(Setting::HideTitle, hidden.to_string());
+                settings.set(Setting::TitleRight, right.to_string());
+                settings.fonts[0].points = points;
+                settings.spacing = [173; 5];
+                let (_, x, y, width, _) = compute_visible_shortcut_rects(&cfg, 441, 842,
+                    &categories[0], &settings, 0)[0];
+                let icon = if large {32} else {16};
+                let below = large && !right;
+                let icon_x = if below { x-2+(width-icon)/2 } else {x};
+                let hit = |px,py| hit_test_main(px,py,441,842,&cfg,&assets,&categories,0,&settings,0);
+                assert_eq!(hit(icon_x+3,y+3), HitTarget::ShortcutItem(0));
+                assert_eq!(hit(x+width-4,y+4), HitTarget::ListBlank);
+                if !hidden {
+                    let text_x = if below { x-2+width/2 } else {x+icon+6};
+                    let text_y = if below { y+icon+6 } else {y+(icon-14)/2+3};
+                    assert_eq!(hit(text_x,text_y), HitTarget::ShortcutItem(0));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shortcut_feedback_matches_hover_and_insertion_cells() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let skin = root.join("skin/LiveMessenger(搜索版)");
@@ -577,7 +612,7 @@ mod spacing_tests {
                         blue, "目标框必须覆盖完整格子宽度");
                 }
             }
-            assert_eq!(hit_test_main(tx + width - 3, ty + 4, 441, 842, &cfg, &assets,
+            assert_eq!(hit_test_main_for_drag(tx + width - 3, ty + 4, 441, 842, &cfg, &assets,
                 &categories, 0, &user.advanced, 0), HitTarget::ShortcutItem(1));
             state.dragging_shortcut = None;
             render_main_frame(&state, &mut canvas);
@@ -817,6 +852,35 @@ pub fn shortcut_grid(cfg: &SkinConfig, w: i32, h: i32, cat: &CategoryTab, settin
 /// 主窗口鼠标坐标 `(mx, my)` 命中测试
 #[allow(clippy::too_many_arguments)]
 pub fn hit_test_main(
+    mx: i32, my: i32, win_w: i32, win_h: i32, cfg: &SkinConfig, assets: &SkinAssets,
+    categories: &[CategoryTab], active_category: usize, settings: &AdvancedSettings, scroll: usize,
+) -> HitTarget {
+    let target = hit_test_main_for_drag(mx, my, win_w, win_h, cfg, assets, categories, active_category, settings, scroll);
+    let HitTarget::ShortcutItem(index) = target else { return target; };
+    let Some(cat) = categories.get(active_category) else { return HitTarget::ListBlank; };
+    let Some(group) = cat.groups.get(cat.active_group_index.min(cat.groups.len().saturating_sub(1))) else { return HitTarget::ListBlank; };
+    let local = group.view.settings(settings);
+    let Some(item) = group.items.get(index) else { return HitTarget::ListBlank; };
+    let Some((_, x, y, width, _)) = compute_visible_shortcut_rects(cfg, win_w, win_h, cat, settings, scroll)
+        .into_iter().find(|cell| cell.0 == index) else { return HitTarget::ListBlank; };
+    let icon = if local.enabled(Setting::LargeIcons) { 32 } else { 16 };
+    let below = icon == 32 && !local.enabled(Setting::TitleRight);
+    let icon_x = if below { x - 2 + (width - icon) / 2 } else { x };
+    let inside = |left, top, w, h| mx >= left && mx < left + w && my >= top && my < top + h;
+    if inside(icon_x - 2, y - 2, icon + 4, icon + 4) { return target; }
+    if !local.enabled(Setting::HideTitle) {
+        let available = if below { width } else { (width - icon - 6).max(0) };
+        let measured = crate::gdi_renderer::measure_text_width(&item.name, &local.fonts[0]).unwrap_or(available).min(available);
+        let text_x = if below { x - 2 + (width - measured) / 2 } else { icon_x + icon + 4 };
+        let text_y = if below { y + icon + 4 } else { y + (icon - 14) / 2 };
+        if inside(text_x, text_y, measured, 15) { return target; }
+    }
+    HitTarget::ListBlank
+}
+
+/// 拖放插入继续使用完整格子，不受短名称宽度影响。
+#[allow(clippy::too_many_arguments)]
+pub fn hit_test_main_for_drag(
     mx: i32,
     my: i32,
     win_w: i32,
@@ -1304,7 +1368,7 @@ pub fn render_main_frame(
                 let rects = compute_visible_shortcut_rects(cfg, w, h, cat, settings, state.shortcut_scroll);
                 let icon_size = if settings.enabled(Setting::LargeIcons) { 32 } else { 16 };
                 let show_title = !settings.enabled(Setting::HideTitle);
-                let drag_target = state.dragging_shortcut.map(|(_, mx, my)| hit_test_main(
+                let drag_target = state.dragging_shortcut.map(|(_, mx, my)| hit_test_main_for_drag(
                     mx, my, w, h, cfg, assets, state.categories, state.active_category,
                     &state.user_cfg.advanced, state.shortcut_scroll));
                 for (orig_idx, cell_x, icon_y, hw, hit_height) in rects {

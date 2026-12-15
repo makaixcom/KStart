@@ -15,7 +15,36 @@ use windows_sys::Win32::{
 };
 pub const CHECK: i32 = 1710;
 const START: i32 = 1711;
-const TEXT: i32 = 1712;
+pub(crate) const TEXT: i32 = 1712;
+// 只读 EDIT 不会自动隐藏无须滚动的竖条；内容和尺寸变化时统一更新。
+unsafe extern "system" fn text_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM,
+    id: usize, _: usize) -> LRESULT {
+    use windows_sys::Win32::{Graphics::Gdi::*, UI::Shell::*};
+    if msg == WM_NCDESTROY {
+        RemoveWindowSubclass(hwnd, Some(text_proc), id);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
+    let result = DefSubclassProc(hwnd, msg, wp, lp);
+    if matches!(msg, WM_SETTEXT | WM_SIZE | WM_SETFONT) {
+        let mut rect: RECT = std::mem::zeroed();
+        SendMessageW(hwnd, windows_sys::Win32::UI::Controls::EM_GETRECT, 0,
+            &mut rect as *mut _ as LPARAM);
+        let dc = GetDC(hwnd);
+        let font = SendMessageW(hwnd, WM_GETFONT, 0, 0);
+        let old = SelectObject(dc, font);
+        let mut metrics: TEXTMETRICW = std::mem::zeroed();
+        let measured = GetTextMetricsW(dc, &mut metrics) != 0;
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+        if measured {
+            let lines = SendMessageW(hwnd, windows_sys::Win32::UI::Controls::EM_GETLINECOUNT, 0, 0);
+            let needed = lines * metrics.tmHeight as isize > (rect.bottom - rect.top) as isize;
+            let visible = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VSCROLL != 0;
+            if needed != visible { windows_sys::Win32::UI::Controls::ShowScrollBar(hwnd, SB_VERT, needed as i32); }
+        }
+    }
+    result
+}
 const VIEW_RELEASE: i32 = 1713;
 const RELEASES_URL: &str = "https://github.com/makaixcom/KStart/releases";
 const PROGRESS: i32 = 1714;
@@ -104,19 +133,21 @@ pub(super) unsafe fn create_window(owner: HWND, check_network: bool, background:
         return;
     }
     let font = GetStockObject(17);
-    create_ctrl(
+    let text = create_ctrl(
         hwnd,
         font,
         "EDIT",
         "正在连接 GitHub，检查最新正式版本…",
         WS_EX_CLIENTEDGE,
-        WS_TABSTOP | WS_VSCROLL | ES_MULTILINE as u32 | ES_READONLY as u32,
+        WS_TABSTOP | WS_VSCROLL | ES_MULTILINE as u32 | ES_AUTOVSCROLL as u32 | ES_READONLY as u32,
         12,
         12,
         500,
         250,
         TEXT,
     );
+    windows_sys::Win32::UI::Shell::SetWindowSubclass(text, Some(text_proc), 0x4b5355, 0);
+    set_ctrl_text(hwnd, TEXT, "正在连接 GitHub，检查最新正式版本…");
     let progress = create_ctrl(
         hwnd,
         font,
@@ -486,6 +517,8 @@ mod tests {
                 std::ptr::null(),
             );
             assert_ne!(hwnd, 0);
+            assert_eq!(GetWindowLongW(GetDlgItem(hwnd, TEXT), GWL_STYLE) as u32 & WS_VSCROLL, 0,
+                "短检查状态不显示滚动条");
             assert_ne!(windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(GetDlgItem(hwnd, VIEW_RELEASE)), 0,
                 "检查尚未完成时也应可查看固定发布页");
             assert_ne!(GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CAPTION, 0);
@@ -505,6 +538,25 @@ mod tests {
             assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, START)), 0);
             assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, VIEW_RELEASE)), 0);
             let edit = GetDlgItem(hwnd, TEXT);
+            assert_ne!(GetWindowLongW(edit, GWL_STYLE) as u32 & WS_VSCROLL, 0,
+                "长更新说明显示系统滚动条");
+            let mut client: RECT = std::mem::zeroed();
+            let mut bounds: RECT = std::mem::zeroed();
+            GetClientRect(edit, &mut client);
+            GetWindowRect(edit, &mut bounds);
+            assert_eq!(bounds.right-bounds.left-client.right-2*GetSystemMetrics(SM_CXEDGE),
+                GetSystemMetrics(SM_CXVSCROLL), "只保留系统滚动条的宽度");
+            for step in [SB_LINEDOWN, SB_PAGEDOWN, SB_BOTTOM, SB_PAGEUP, SB_LINEUP, SB_TOP] {
+                SendMessageW(edit, WM_VSCROLL, step as usize, 0);
+                let line = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+                if step == SB_BOTTOM { assert!(line > 5900); }
+                if step == SB_TOP { assert_eq!(line, 0); }
+            }
+            for _ in 0..20 {
+                SendMessageW(edit, WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16, 0);
+            }
+            assert!(SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
+            SendMessageW(edit, WM_VSCROLL, SB_TOP as usize, 0);
             assert_ne!(
                 GetWindowLongW(edit, GWL_STYLE) as u32 & ES_READONLY as u32,
                 0
@@ -513,6 +565,9 @@ mod tests {
             let mut selection_end = 0u32;
             SendMessageW(edit, EM_GETSEL, 0, &mut selection_end as *mut _ as isize);
             assert_eq!(selection_end as usize, displayed.encode_utf16().count());
+            SendMessageW(edit, WM_CHAR, b'X' as usize, 0);
+            assert_eq!(crate::native_dialogs::get_ctrl_text(hwnd, TEXT), displayed,
+                "滚动优化不能改变说明框只读行为");
             SendMessageW(edit, EM_SETSEL, 0, 0);
             SendMessageW(edit, EM_LINESCROLL, 0, 10);
             assert!(SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0);
@@ -520,6 +575,10 @@ mod tests {
             crate::dialog_tests::assert_paint_settles(hwnd, "升级对话框");
             SetWindowPos(hwnd, 0, 0, 0, 650, 450, SWP_NOMOVE | SWP_NOZORDER);
             crate::dialog_tests::assert_paint_settles(hwnd, "缩放后的升级对话框");
+            set_ctrl_text(hwnd, TEXT, "短说明");
+            assert_eq!(GetWindowLongW(edit, GWL_STYLE) as u32 & WS_VSCROLL, 0);
+            set_ctrl_text(hwnd, TEXT, &displayed);
+            assert_ne!(GetWindowLongW(edit, GWL_STYLE) as u32 & WS_VSCROLL, 0);
             SetWindowPos(hwnd, 0, 0, 0, 430, 310, SWP_NOMOVE | SWP_NOZORDER);
             crate::dialog_tests::assert_paint_settles(hwnd, "缩小后的升级对话框");
             if let Some(path) = std::env::var_os("KSTART_UPDATE_SHOT") {
@@ -536,6 +595,8 @@ mod tests {
                 .unwrap();
             SendMessageW(hwnd, WM_TIMER, 1, 0);
             assert!(crate::native_dialogs::get_ctrl_text(hwnd, TEXT).contains("12.0 / 24.0 MB"));
+            assert_eq!(GetWindowLongW(edit, GWL_STYLE) as u32 & WS_VSCROLL, 0,
+                "短下载状态隐藏滚动条");
             assert_ne!(IsWindowEnabled(GetDlgItem(hwnd, VIEW_RELEASE)), 0, "下载期间仍应可查看发布页");
             assert_eq!(
                 SendMessageW(GetDlgItem(hwnd, PROGRESS), PBM_GETPOS, 0, 0),

@@ -1761,3 +1761,86 @@ fn spacing_preview_and_opacity_slider_when_requested() {
     enable(false);
     APP_STATE.with_borrow_mut(|state| *state = None);
 }
+
+#[test]
+fn blank_double_click_custom_add_when_requested() {
+    let Some(base) = std::env::var_os("KSTART_BLANK_ADD_UI_BASE") else { return; };
+    let base = PathBuf::from(base);
+    let mut config = UserConfig::default();
+    config.configured_skin = Some("LiveMessenger(搜索版)".into());
+    config.window_width = 446; config.window_height = 680;
+    config.save(&base);
+    let mut app = AppState::new(base.clone(), ActivePopupMenu::None).unwrap();
+    app.append_column(0, "双击目标栏目".into()).unwrap();
+    app.categories[0].active_group_index = 1;
+    let mut pixpin = app.categories[0].groups[0].items[0].clone();
+    pixpin.name = "PixPin".into();
+    app.categories[0].groups[1].items.push(pixpin);
+    let (_, ix, iy, _, _) = compute_visible_shortcut_rects(&app.skin_cfg, 446, 680,
+        &app.categories[0], &app.user_cfg.advanced, 0)[0];
+    let blank = (ix + 110, iy + 5);
+    assert_eq!(renderer::hit_test_main_for_drag(blank.0, blank.1, 446, 680, &app.skin_cfg,
+        &app.skin_assets, &app.categories, 0, &app.user_cfg.advanced, 0), HitTarget::ShortcutItem(0));
+    assert_eq!(hit_test_main(blank.0, blank.1, 446, 680, &app.skin_cfg,
+        &app.skin_assets, &app.categories, 0, &app.user_cfg.advanced, 0), HitTarget::ListBlank);
+    let point = blank;
+    let before = fs::read(base.join("user/data.json")).unwrap();
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = Some(app));
+    unsafe {
+        let instance = GetModuleHandleW(ptr::null());
+        let native = to_wide(NATIVE_MODAL_CLASS_NAME);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(native_modal_wnd_proc), hInstance: instance,
+            lpszClassName: native.as_ptr(), ..std::mem::zeroed() });
+        let class = to_wide("KStartBlankAddRegression");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(main_wnd_proc), hInstance: instance,
+            style: CS_DBLCLKS, lpszClassName: class.as_ptr(), ..std::mem::zeroed() });
+        let main = CreateWindowExW(0, class.as_ptr(), ptr::null(), WS_POPUP,
+            100, 100, 446, 680, 0, 0, instance, ptr::null());
+        APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().main_hwnd = main);
+        ShowWindow(main, SW_SHOWNOACTIVATE);
+        let pos = (point.0 as usize | ((point.1 as usize) << 16)) as LPARAM;
+        SendMessageW(main, WM_MOUSEMOVE, 0, pos);
+        APP_STATE.with(|cell| {
+            let guard = cell.try_borrow().unwrap(); let app = guard.as_ref().unwrap();
+            assert_eq!(app.hover_target, HitTarget::ListBlank);
+            assert!(tooltip::hover_content(app).is_none(), "名称右侧空白不能显示快捷方式提示");
+        });
+        apply_cursor_for_hit(HitTarget::ListBlank);
+        assert_eq!(windows_sys::Win32::UI::WindowsAndMessaging::GetCursor(), LoadCursorW(0, IDC_ARROW));
+        capture(main, &base.join("pixpin-right-blank.png"));
+        for close in [IDCANCEL as usize, 0, IDOK as usize] {
+            SendMessageW(main, WM_LBUTTONDOWN, 1, pos);
+            SendMessageW(main, WM_LBUTTONUP, 0, pos);
+            APP_STATE.with(|cell| assert!(!matches!(cell.try_borrow().unwrap().as_ref().unwrap().modal,
+                ActiveModal::EditShortcut(_)), "空白处单击不能打开编辑器"));
+            SendMessageW(main, WM_LBUTTONDBLCLK, 1, pos);
+            SendMessageW(main, WM_LBUTTONUP, 0, pos);
+            let editor = APP_STATE.with(|cell| {
+                let guard = cell.try_borrow().unwrap(); let app = guard.as_ref().unwrap();
+                let ActiveModal::EditShortcut(draft) = &app.modal else { panic!("空白处双击应打开自定义添加"); };
+                assert!(draft.is_new);
+                assert_eq!((draft.cat_idx, draft.grp_idx), (0,1));
+                app.modal_hwnd
+            });
+            assert_ne!(editor, 0);
+            assert_paint_settles(editor, "空白处双击自定义添加");
+            capture(editor, &base.join("blank-double-click.png"));
+            if close == IDOK as usize {
+                native_dialogs::set_ctrl_text(editor, native_dialogs::ID_EDIT_TITLE, "双击新建验证");
+                native_dialogs::set_ctrl_text(editor, native_dialogs::ID_EDIT_PATH, "notepad.exe");
+            }
+            if close == 0 { SendMessageW(editor, WM_CLOSE, 0, 0); }
+            else { SendMessageW(editor, WM_COMMAND, close, 0); }
+            assert_eq!(IsWindow(editor), 0);
+            if close == IDOK as usize {
+                APP_STATE.with(|cell| {
+                    let guard = cell.try_borrow().unwrap(); let app = guard.as_ref().unwrap();
+                    assert!(app.categories[0].groups[1].items.iter().any(|item| item.name == "双击新建验证"));
+                });
+                assert_ne!(fs::read(base.join("user/data.json")).unwrap(), before);
+            } else { assert_eq!(fs::read(base.join("user/data.json")).unwrap(), before); }
+        }
+        DestroyWindow(main);
+    }
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
+}
