@@ -1844,3 +1844,166 @@ fn blank_double_click_custom_add_when_requested() {
     }
     APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
 }
+
+#[test]
+fn main_startup_and_close_do_not_steal_focus() {
+    let temp = std::env::temp_dir().join(format!(
+        "kstart_focus_regression_{}_{}",
+        std::process::id(),
+        crate::local_clock::now().timestamp_micros()
+    ));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(temp.join("user")).unwrap();
+    fn copy_dir(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst).unwrap();
+        for entry in fs::read_dir(src).unwrap().flatten() {
+            let ty = entry.file_type().unwrap();
+            let target = dst.join(entry.file_name());
+            if ty.is_dir() { copy_dir(&entry.path(), &target); }
+            else { fs::copy(entry.path(), target).unwrap(); }
+        }
+    }
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    copy_dir(&repo_root.join("assets"), &temp.join("assets"));
+    copy_dir(&repo_root.join("skin").join("LiveMessenger(搜索版)"), &temp.join("skin").join("LiveMessenger(搜索版)"));
+    let mut app = AppState::new(temp.clone(), ActivePopupMenu::None).unwrap();
+    app.user_cfg.enable_list = true;
+    app.user_cfg.advanced.set(Setting::CloseMinimizes, "1".into());
+    let (w, h) = (app.user_cfg.window_width, app.user_cfg.window_height);
+    let find_target = |expected: HitTarget| -> Option<(i32, i32)> {
+        for y in 0..h.min(80) {
+            for x in 0..w {
+                if hit_test_main(
+                    x,
+                    y,
+                    w,
+                    h,
+                    &app.skin_cfg,
+                    &app.skin_assets,
+                    &app.categories,
+                    app.active_category,
+                    &app.user_cfg.advanced,
+                    0,
+                ) == expected
+                {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    };
+    let min_pt = find_target(HitTarget::TitleMin);
+    let close_pt = find_target(HitTarget::TitleClose);
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = Some(app));
+    unsafe {
+        let instance = GetModuleHandleW(ptr::null());
+        let class = to_wide("KStartMainFocusRegression");
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(main_wnd_proc),
+            hInstance: instance,
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        });
+        let background = CreateWindowExW(
+            0,
+            to_wide("STATIC").as_ptr(),
+            to_wide("背景前台窗口").as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            40,
+            40,
+            320,
+            220,
+            0,
+            0,
+            instance,
+            ptr::null(),
+        );
+        assert_ne!(background, 0);
+        ShowWindow(background, SW_SHOWNORMAL);
+        let current_thread = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+        let foreground_thread = GetWindowThreadProcessId(GetForegroundWindow(), ptr::null_mut());
+        let attached = foreground_thread != 0
+            && foreground_thread != current_thread
+            && windows_sys::Win32::System::Threading::AttachThreadInput(
+                current_thread,
+                foreground_thread,
+                1,
+            ) != 0;
+        SetForegroundWindow(background);
+        if attached {
+            windows_sys::Win32::System::Threading::AttachThreadInput(
+                current_thread,
+                foreground_thread,
+                0,
+            );
+        }
+        assert_eq!(GetForegroundWindow(), background, "测试前背景窗口应位于前台");
+
+        let main = CreateWindowExW(
+            main_window_ex_style(false),
+            class.as_ptr(),
+            ptr::null(),
+            WS_POPUP
+                | WS_THICKFRAME
+                | WS_SYSMENU
+                | WS_MINIMIZEBOX
+                | windows_sys::Win32::UI::WindowsAndMessaging::WS_CLIPCHILDREN,
+            420,
+            80,
+            w,
+            h,
+            0,
+            0,
+            instance,
+            ptr::null(),
+        );
+        assert_ne!(main, 0);
+        APP_STATE.with(|cell| cell.try_borrow_mut().unwrap().as_mut().unwrap().main_hwnd = main);
+
+        // 1. 启动同步显示：应可见且不抢占前台焦点。
+        advanced_window::sync_list_visibility(main);
+        assert_ne!(IsWindowVisible(main), 0);
+        assert_eq!(GetForegroundWindow(), background, "启动显示主界面不应抢占焦点");
+
+        // 2. 最小化与隐藏：均不应抢占前台焦点。
+        for tray_mode in ["1", "0"] {
+            APP_STATE.with(|cell| {
+                cell.try_borrow_mut()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .user_cfg
+                    .advanced
+                    .set(Setting::TrayVisibility, tray_mode.into());
+            });
+            ShowWindow(main, SW_SHOWNOACTIVATE);
+            advanced_window::minimize_main(main);
+            assert_eq!(GetForegroundWindow(), background, "最小化/隐藏不应抢占焦点");
+        }
+
+        // 3. 点击最小化按钮与关闭按钮（关闭最小化模式）：按下和松开均不应把焦点切给主窗口。
+        for pt in [min_pt, close_pt].into_iter().flatten() {
+            APP_STATE.with(|cell| {
+                cell.try_borrow_mut()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .user_cfg
+                    .advanced
+                    .set(Setting::TrayVisibility, "1".into());
+            });
+            ShowWindow(main, SW_SHOWNOACTIVATE);
+            let lparam = (pt.0 as usize | ((pt.1 as usize) << 16)) as LPARAM;
+            SendMessageW(main, WM_LBUTTONDOWN, 1, lparam);
+            assert_eq!(GetForegroundWindow(), background, "按下关闭/最小化按钮不应抢占焦点");
+            SendMessageW(main, WM_LBUTTONUP, 0, lparam);
+            assert_eq!(GetForegroundWindow(), background, "松开关闭/最小化按钮不应抢占焦点");
+            assert_ne!(IsIconic(main), 0, "点击关闭/最小化按钮后主窗口应最小化");
+        }
+
+        DestroyWindow(main);
+        DestroyWindow(background);
+    }
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
+    let _ = fs::remove_dir_all(&temp);
+}

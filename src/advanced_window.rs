@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AnimateWindow, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic,
     IsWindowVisible, LoadIconW, SetForegroundWindow, SetWindowPos, ShowWindow, AW_BLEND, AW_HIDE,
     IDI_APPLICATION, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP,
+    SW_RESTORE, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 pub const TRAY_MESSAGE: u32 = WM_APP + 22;
@@ -430,9 +430,9 @@ pub unsafe fn sync_list_visibility(hwnd: HWND) {
         Some((app.user_cfg.enable_list, app.advanced_window.tray_added))
     });
     match state {
-        Some((true, _)) => { ShowWindow(hwnd, SW_RESTORE); }
+        Some((true, _)) => { ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
         Some((false, true)) => { ShowWindow(hwnd, SW_HIDE); }
-        Some((false, false)) => { ShowWindow(hwnd, SW_MINIMIZE); }
+        Some((false, false)) => { ShowWindow(hwnd, SW_SHOWMINNOACTIVE); }
         None => {}
     }
     update_tray(hwnd);
@@ -447,6 +447,9 @@ pub unsafe fn activate_main(hwnd: HWND) {
             app.user_cfg.save(&app.base_dir);
         }
     }});
+    if IsIconic(hwnd) != 0 {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
     sync_list_visibility(hwnd);
     let center = APP_STATE.with(|cell| cell.try_borrow().ok().is_some_and(|guard|
         guard.as_ref().is_some_and(|app|app.user_cfg.advanced.enabled(Key::CenterPointer))));
@@ -470,7 +473,7 @@ pub unsafe fn minimize_main(hwnd: HWND) {
     restore_docked(hwnd);
     let tray_mode = APP_STATE.with(|cell| cell.try_borrow().ok().and_then(|guard|
         guard.as_ref().map(|app| app.user_cfg.advanced.number(Key::TrayVisibility)))).unwrap_or(1);
-    ShowWindow(hwnd, if tray_mode == 1 { SW_MINIMIZE } else { SW_HIDE });
+    ShowWindow(hwnd, if tray_mode == 1 { SW_SHOWMINNOACTIVE } else { SW_HIDE });
     update_tray(hwnd);
 }
 
@@ -582,7 +585,7 @@ pub unsafe fn hide_after_launch(hwnd: HWND, run_action: u32, item_minimizes: boo
         if accessible {
             hide(hwnd, animate);
         } else {
-            ShowWindow(hwnd, SW_MINIMIZE);
+            ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
         }
     } else if run_action == 1 || item_minimizes {
         if animate {

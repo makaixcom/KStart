@@ -131,19 +131,19 @@ extern "system" {
 }
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    GetClientRect, GetDlgItem, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsDialogMessageW,
+    GetClientRect, GetCursorPos, GetDlgItem, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsDialogMessageW,
     IsIconic, IsWindowVisible, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_NOTOPMOST, HWND_TOPMOST,
     IDCANCEL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE,
-    IDOK, LBN_DBLCLK, LBN_SELCHANGE, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, SIZE_MINIMIZED,
+    IDOK, LBN_DBLCLK, LBN_SELCHANGE, MA_NOACTIVATE, MB_ICONINFORMATION, MB_OK, MINMAXINFO, MSG, SIZE_MINIMIZED,
     SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
     SW_SHOW, SW_SHOWNORMAL, WINDOWPOS, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_HOTKEY,
     WM_ACTIVATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DRAWITEM, WM_DROPFILES, WM_ERASEBKGND, WM_EXITSIZEMOVE,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOVE, WM_NCACTIVATE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCPAINT, WM_NOTIFY, WM_PAINT, WM_RBUTTONUP,
-    CS_DBLCLKS, WM_LBUTTONDBLCLK, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CAPTION,
+    CS_DBLCLKS, WM_LBUTTONDBLCLK, WM_MOUSEACTIVATE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CAPTION,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     WS_VISIBLE,
 };
@@ -2426,12 +2426,39 @@ unsafe extern "system" fn main_wnd_proc(
             0
         }
 
+        WM_MOUSEACTIVATE => {
+            // 点击关闭或最小化按钮时不激活主窗口，避免关闭/隐藏瞬间抢走其他程序焦点。
+            let mut pt = POINT { x: 0, y: 0 };
+            let no_activate = GetCursorPos(&mut pt) != 0
+                && ScreenToClient(hwnd, &mut pt) != 0
+                && APP_STATE.with(|cell| {
+                    let Ok(guard) = cell.try_borrow() else { return false; };
+                    let Some(app) = guard.as_ref() else { return false; };
+                    matches!(
+                        hit_test_main(
+                            pt.x,
+                            pt.y,
+                            app.user_cfg.window_width,
+                            app.user_cfg.window_height,
+                            &app.skin_cfg,
+                            &app.skin_assets,
+                            &app.categories,
+                            app.active_category,
+                            &app.user_cfg.advanced,
+                            app.advanced_window.shortcut_scroll,
+                        ),
+                        HitTarget::TitleClose | HitTarget::TitleMin
+                    )
+                });
+            if no_activate { MA_NOACTIVATE as isize } else { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
         WM_LBUTTONDOWN => {
             let mx = (lparam & 0xFFFF) as i16 as i32;
             let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut start_drag = false;
             let mut focus_search = false;
-            let mut preserve_search_focus = false;
+            let mut preserve_focus = false;
 
             APP_STATE.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -2468,7 +2495,10 @@ unsafe extern "system" fn main_wnd_proc(
                         }
 
                         focus_search = target == HitTarget::SearchBox;
-                        preserve_search_focus = target == HitTarget::SearchBtn;
+                        preserve_focus = matches!(
+                            target,
+                            HitTarget::SearchBtn | HitTarget::TitleClose | HitTarget::TitleMin
+                        );
                         if target != HitTarget::SearchBtn {
                             app.search_focused = target == HitTarget::SearchBox;
                         }
@@ -2497,7 +2527,7 @@ unsafe extern "system" fn main_wnd_proc(
                 }
             });
 
-            if !preserve_search_focus {
+            if !preserve_focus {
                 if focus_search { main_search::focus(hwnd); } else { SetFocus(hwnd); }
             }
             if start_drag {
