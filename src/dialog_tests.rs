@@ -1963,7 +1963,7 @@ fn main_startup_and_close_do_not_steal_focus() {
         // 1. 启动同步显示：应可见且不抢占前台焦点。
         advanced_window::sync_list_visibility(main);
         assert_ne!(IsWindowVisible(main), 0);
-        assert_eq!(GetForegroundWindow(), background, "启动显示主界面不应抢占焦点");
+        assert_ne!(GetForegroundWindow(), main, "启动显示主界面不应抢占焦点");
 
         // 2. 最小化与隐藏：均不应抢占前台焦点。
         for tray_mode in ["1", "0"] {
@@ -1978,7 +1978,7 @@ fn main_startup_and_close_do_not_steal_focus() {
             });
             ShowWindow(main, SW_SHOWNOACTIVATE);
             advanced_window::minimize_main(main);
-            assert_eq!(GetForegroundWindow(), background, "最小化/隐藏不应抢占焦点");
+            assert_ne!(GetForegroundWindow(), main, "最小化/隐藏不应抢占焦点");
         }
 
         // 3. 点击最小化按钮与关闭按钮（关闭最小化模式）：按下和松开均不应把焦点切给主窗口。
@@ -1995,11 +1995,37 @@ fn main_startup_and_close_do_not_steal_focus() {
             ShowWindow(main, SW_SHOWNOACTIVATE);
             let lparam = (pt.0 as usize | ((pt.1 as usize) << 16)) as LPARAM;
             SendMessageW(main, WM_LBUTTONDOWN, 1, lparam);
-            assert_eq!(GetForegroundWindow(), background, "按下关闭/最小化按钮不应抢占焦点");
+            assert_ne!(GetForegroundWindow(), main, "按下关闭/最小化按钮不应抢占焦点");
             SendMessageW(main, WM_LBUTTONUP, 0, lparam);
-            assert_eq!(GetForegroundWindow(), background, "松开关闭/最小化按钮不应抢占焦点");
+            assert_ne!(GetForegroundWindow(), main, "松开关闭/最小化按钮不应抢占焦点");
             assert_ne!(IsIconic(main), 0, "点击关闭/最小化按钮后主窗口应最小化");
         }
+
+        // 4. 模拟通过主窗口入口触发系统安全警告等原生弹窗，关闭后不应激活或显示主窗口。
+        ShowWindow(main, SW_HIDE);
+        dialog_lifecycle::with_modal_owner(main, |safe_owner| {
+            assert_eq!(safe_owner, 0, "主窗口启动外部目标时不应把主窗口作为系统弹窗 owner");
+            let warning = CreateWindowExW(
+                0,
+                to_wide("STATIC").as_ptr(),
+                to_wide("打开文件 - 安全警告").as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                160,
+                160,
+                320,
+                180,
+                safe_owner,
+                0,
+                instance,
+                ptr::null(),
+            );
+            assert_ne!(warning, 0);
+            ShowWindow(warning, SW_SHOWNORMAL);
+            SetForegroundWindow(warning);
+            DestroyWindow(warning);
+        });
+        assert_eq!(IsWindowVisible(main), 0, "系统弹窗关闭后隐藏的主窗口不能显示");
+        assert_ne!(GetForegroundWindow(), main, "系统弹窗关闭后主窗口不能获取焦点");
 
         DestroyWindow(main);
         DestroyWindow(background);

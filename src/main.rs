@@ -1126,22 +1126,25 @@ fn launch_target_url_or_path(target: &str, args: &str, work_dir: &str, hwnd: HWN
         to_wide(work_dir)
     };
     unsafe {
-        ShellExecuteW(
-            hwnd,
-            op.as_ptr(),
-            file.as_ptr(),
-            if params.is_empty() {
-                ptr::null()
-            } else {
-                params.as_ptr()
-            },
-            if dir.is_empty() {
-                ptr::null()
-            } else {
-                dir.as_ptr()
-            },
-            SW_SHOWNORMAL as i32,
-        ) > 32
+        // 系统安全警告、UAC 或错误框在关闭时会激活 owner；主窗口入口传入无 owner 并临时禁用主窗口。
+        dialog_lifecycle::with_modal_owner(hwnd, |safe_owner| {
+            ShellExecuteW(
+                safe_owner,
+                op.as_ptr(),
+                file.as_ptr(),
+                if params.is_empty() {
+                    ptr::null()
+                } else {
+                    params.as_ptr()
+                },
+                if dir.is_empty() {
+                    ptr::null()
+                } else {
+                    dir.as_ptr()
+                },
+                SW_SHOWNORMAL as i32,
+            ) > 32
+        })
     }
 }
 
