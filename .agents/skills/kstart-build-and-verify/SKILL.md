@@ -86,6 +86,10 @@ cargo test --offline search_hotkey_preserves_main_visibility_when_requested -- -
 
 运行 `cargo test --offline --test updater_process -- --test-threads=1`，验证同一主程序的临时副本通过 `--update-job` 进入升级模式，错误任务不会初始化主界面或生成用户配置。打包后启用 `KSTART_PACKAGE_FIXTURE` 执行真实发行包回归，确认只有主程序且不含旧升级器及 `user/`。
 
+### 同路径单实例与唤回回归
+
+离线构建后，在可交互的 Windows 桌面运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-single-instance.ps1`。脚本启动隔离的程序副本，按可执行文件的完整路径与 PID 检查并发启动、重复启动和重新启动后的进程数，验证路径大小写变体、不同路径独立唤回、后台、托盘隐藏、最小化、贴边收起、前台和键盘焦点、搜索窗口及草稿保留，以及离线截图。脚本退出时恢复原 KStart 开机启动项，清理本次启动的测试进程。在输出目录查看 `reactivated.png`。
+
 ### 主菜单检查升级与默认提示条回归
 
 设置 `KSTART_MENU_UPDATE_UI_BASE` 为含公共资源且没有 `user/config.ini` 的隔离目录，运行 `cargo test --offline --bin kstart main_menu_update_and_tooltip_defaults_when_requested -- --nocapture --test-threads=1`。检查缺省简单提示条、已有标准及不显示选择重载保持、总在最上位于钉在桌面之前、开启与关闭即时生效且可重新读取、独立弹窗不随主窗口置顶、检查升级位于关于之前、菜单消息点击打开并复用普通非置顶的升级弹窗、关于窗口共存和关闭；查看 `menu-update.png` 与 `menu-update-dialog.png`。此回归使用真实窗口消息，不代表物理鼠标实测。

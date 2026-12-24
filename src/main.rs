@@ -23,6 +23,7 @@ mod advanced_web_icon;
 mod web_metadata;
 mod web_link_dialog;
 mod advanced_window;
+mod single_instance;
 mod hotkey_dialog;
 mod schedule;
 mod schedule_runtime;
@@ -1996,6 +1997,22 @@ unsafe extern "system" fn main_wnd_proc(
         return 0;
     }
     match msg {
+        single_instance::WM_ACTIVATE_EXISTING => {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+            if windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd) != 0 {
+                advanced_window::activate_main(hwnd);
+            } else {
+                // 模态对话框期间由当前对话框接收焦点，保留其未提交内容。
+                let mut info: GUITHREADINFO = std::mem::zeroed();
+                info.cbSize = std::mem::size_of_val(&info) as u32;
+                if GetGUIThreadInfo(windows_sys::Win32::System::Threading::GetCurrentThreadId(), &mut info) != 0
+                    && info.hwndActive != 0 && info.hwndActive != hwnd
+                {
+                    SetForegroundWindow(info.hwndActive);
+                }
+            }
+            0
+        }
         main_search::WM_SUBMIT => { main_search::submit(hwnd); 0 }
         main_search::WM_SYNC => { main_search::sync(hwnd); 0 }
         WM_ERASEBKGND => 1,
@@ -3295,6 +3312,7 @@ unsafe extern "system" fn main_wnd_proc(
             0
         }
         WM_DESTROY => {
+            single_instance::unpublish(hwnd);
             external_drop::revoke(hwnd);
             popup::dismiss_visible(hwnd);
             hotkeys::clear(hwnd);
@@ -4606,6 +4624,19 @@ fn main() {
         }
     }
 
+    let instance = if dump_path.is_none() {
+        match single_instance::Instance::acquire() {
+            Ok(Some(instance)) => Some(instance),
+            Ok(None) => return,
+            Err(error) => {
+                eprintln!("无法启动 KStart: {error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+
     let mut app_state = match AppState::new(base_dir, initial_menu) {
         Ok(s) => s,
         Err(err) => {
@@ -4734,6 +4765,7 @@ fn main() {
         }
     }
 
+    let Some(instance) = instance else { return; };
     if unsafe { !advanced_prompt::authenticate(0, &app_state.base_dir, false) } { return; }
     let win_w = app_state.user_cfg.window_width;
     let win_h = app_state.user_cfg.window_height;
@@ -4755,7 +4787,7 @@ fn main() {
         let hinstance = GetModuleHandleW(ptr::null());
 
         // 注册主窗口类
-        let main_cls = to_wide("KStartKStart5WindowClass");
+        let main_cls = to_wide(single_instance::MAIN_CLASS);
         let wc_main = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(main_wnd_proc),
@@ -4889,6 +4921,11 @@ fn main() {
 
         schedule_runtime::startup(hwnd);
         update::startup(hwnd);
+        if let Err(error) = instance.publish(hwnd) {
+            eprintln!("无法发布 KStart 主窗口: {error}");
+            windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            return;
+        }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {
             if schedule_reminder::handle_message(&msg) || hotkey_dialog::handle_message(&msg) { continue; }
