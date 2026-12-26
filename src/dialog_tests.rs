@@ -2033,3 +2033,99 @@ fn main_startup_and_close_do_not_steal_focus() {
     APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
     let _ = fs::remove_dir_all(&temp);
 }
+
+#[test]
+fn edit_shortcut_remark_scrollbar_is_shown_only_when_needed() {
+    let temp = std::env::temp_dir().join(format!(
+        "kstart_remark_scroll_{}_{}",
+        std::process::id(),
+        crate::local_clock::now().timestamp_micros()
+    ));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(temp.join("user")).unwrap();
+    fn copy_dir(src: &Path, dst: &Path) {
+        fs::create_dir_all(dst).unwrap();
+        for entry in fs::read_dir(src).unwrap().flatten() {
+            let ty = entry.file_type().unwrap();
+            let target = dst.join(entry.file_name());
+            if ty.is_dir() { copy_dir(&entry.path(), &target); }
+            else { fs::copy(entry.path(), target).unwrap(); }
+        }
+    }
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    copy_dir(&repo_root.join("assets"), &temp.join("assets"));
+    copy_dir(&repo_root.join("skin").join("LiveMessenger(搜索版)"), &temp.join("skin").join("LiveMessenger(搜索版)"));
+    let app = AppState::new(temp.clone(), ActivePopupMenu::None).unwrap();
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = Some(app));
+    unsafe {
+        let instance = GetModuleHandleW(ptr::null());
+        let native = to_wide(NATIVE_MODAL_CLASS_NAME);
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(native_modal_wnd_proc),
+            hInstance: instance,
+            lpszClassName: native.as_ptr(),
+            ..std::mem::zeroed()
+        });
+        let draft = EditShortcutDialogState {
+            is_new: false,
+            recent_button: false,
+            shortcut_id: "test".into(),
+            cat_idx: 0,
+            grp_idx: 0,
+            item_idx: 0,
+            title: "测试快捷方式".into(),
+            target_path: "notepad.exe".into(),
+            target_kind_hint: None,
+            args: String::new(),
+            work_dir: String::new(),
+            icon_key: String::new(),
+            pending_icon_16: None,
+            text_color: RgbColor { r: 0, g: 0, b: 0 },
+            use_default_color: true,
+            hotkey: String::new(),
+            minimize_on_run: false,
+            remark: "111".into(),
+            active_tab: 1,
+            active_field: EditShortcutField::Remark,
+        };
+        show_centered_modal(ActiveModal::EditShortcut(draft));
+        let dlg = APP_STATE.with(|cell| cell.try_borrow().unwrap().as_ref().unwrap().modal_hwnd);
+        assert_ne!(dlg, 0);
+        let remark = GetDlgItem(dlg, native_dialogs::ID_EDIT_REMARK);
+        assert_ne!(remark, 0);
+        assert_eq!(
+            GetPropW(remark, to_wide(dialog_scrollbars::SOURCE).as_ptr()),
+            0,
+            "备注框应由 EDIT 自身管理滚动条，不能挂载独立窄条"
+        );
+        assert_eq!(
+            GetWindowLongW(remark, GWL_STYLE) as u32 & WS_VSCROLL,
+            0,
+            "短备注不应显示垂直滚动条"
+        );
+        assert_paint_settles(dlg, "短备注页签");
+        if let Some(path) = std::env::var_os("KSTART_REMARK_SHOT") {
+            capture_full(dlg, &PathBuf::from(path));
+        }
+
+        let long_text = (1..=40).map(|i| format!("第 {i} 行备注内容")).collect::<Vec<_>>().join("\r\n");
+        native_dialogs::set_ctrl_text(dlg, native_dialogs::ID_EDIT_REMARK, &long_text);
+        assert_ne!(
+            GetWindowLongW(remark, GWL_STYLE) as u32 & WS_VSCROLL,
+            0,
+            "长备注超出高度后应显示原生垂直滚动条"
+        );
+
+        native_dialogs::set_ctrl_text(dlg, native_dialogs::ID_EDIT_REMARK, "111");
+        assert_eq!(
+            GetWindowLongW(remark, GWL_STYLE) as u32 & WS_VSCROLL,
+            0,
+            "改回短备注后应隐藏垂直滚动条"
+        );
+
+        SendMessageW(dlg, WM_CLOSE, 0, 0);
+        assert_eq!(IsWindow(dlg), 0);
+    }
+    APP_STATE.with(|cell| *cell.try_borrow_mut().unwrap() = None);
+    let _ = fs::remove_dir_all(&temp);
+}

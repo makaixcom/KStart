@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowTextW, ShowWindow, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
     BS_AUTORADIOBUTTON, BS_OWNERDRAW, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE,
     ES_WANTRETURN, IDCANCEL, IDOK, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, LB_ADDSTRING, LB_GETCURSEL,
-    LB_RESETCONTENT, LB_SETCURSEL, SW_HIDE, SW_SHOW, WM_SETFONT, WS_BORDER, WS_CHILD,
+    LB_RESETCONTENT, LB_SETCURSEL, SW_HIDE, SW_SHOW, WM_SETFONT, WS_CHILD,
     WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
@@ -146,7 +146,7 @@ pub(crate) unsafe fn create_classic_ctrl(
         windows_sys::Win32::UI::Shell::SetWindowSubclass(ctrl, Some(edit_proc), 0x4b5345, 0);
     }
     // 说明框由 EDIT 自身管理滚动条，避免独立窄条覆盖原生非客户区。
-    if ![ID_SKIN_LIST, ID_SKIN_AUTHOR_EDIT, crate::about_dialog::INTRO, crate::update::TEXT].contains(&id)
+    if ![ID_SKIN_LIST, ID_SKIN_AUTHOR_EDIT, ID_EDIT_REMARK, crate::about_dialog::INTRO, crate::update::TEXT].contains(&id)
         && ["EDIT", "LISTBOX", "SysListView32"].iter().any(|class| cls.eq_ignore_ascii_case(class)) {
         crate::dialog_scrollbars::install(ctrl);
     }
@@ -169,7 +169,10 @@ unsafe extern "system" fn edit_proc(
         Controls::EM_SETSEL,
         Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU},
         Shell::{DefSubclassProc, RemoveWindowSubclass},
-        WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_NCDESTROY},
+        WindowsAndMessaging::{
+            GetDlgCtrlID, WM_CHAR, WM_CLEAR, WM_CUT, WM_KEYDOWN, WM_KEYUP, WM_NCDESTROY,
+            WM_PASTE, WM_SETTEXT, WM_SIZE, WM_UNDO,
+        },
     };
     if message == WM_NCDESTROY {
         RemoveWindowSubclass(hwnd, Some(edit_proc), id);
@@ -184,7 +187,53 @@ unsafe extern "system" fn edit_proc(
         SendMessageW(hwnd, EM_SETSEL, 0, -1);
         return 0;
     }
-    DefSubclassProc(hwnd, message, wp, lp)
+    let result = DefSubclassProc(hwnd, message, wp, lp);
+    if GetDlgCtrlID(hwnd) == ID_EDIT_REMARK
+        && matches!(
+            message,
+            WM_SIZE | WM_SETTEXT | WM_CHAR | WM_KEYDOWN | WM_KEYUP | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO
+        )
+    {
+        sync_remark_scrollbar(hwnd);
+    }
+    result
+}
+
+/// 快捷方式备注框仅在文本行数超出可见区域时显示原生垂直滚动条，避免短内容出现灰色禁用条。
+unsafe fn sync_remark_scrollbar(hwnd: HWND) {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        Graphics::Gdi::{GetDC, GetTextMetricsW, ReleaseDC, SelectObject, TEXTMETRICW},
+        UI::{
+            Controls::{EM_GETLINECOUNT, EM_GETRECT, ShowScrollBar},
+            WindowsAndMessaging::{GetClientRect, GetWindowLongW, GWL_STYLE, SB_VERT, WM_GETFONT},
+        },
+    };
+    let mut area: RECT = std::mem::zeroed();
+    if SendMessageW(hwnd, EM_GETRECT, 0, &mut area as *mut RECT as isize) == 0 {
+        GetClientRect(hwnd, &mut area);
+    }
+    let dc = GetDC(hwnd);
+    if dc == 0 {
+        return;
+    }
+    let font = SendMessageW(hwnd, WM_GETFONT, 0, 0);
+    let old = if font != 0 { SelectObject(dc, font) } else { 0 };
+    let mut metrics: TEXTMETRICW = std::mem::zeroed();
+    let measured = GetTextMetricsW(dc, &mut metrics) != 0;
+    if old != 0 {
+        SelectObject(dc, old);
+    }
+    ReleaseDC(hwnd, dc);
+    if !measured {
+        return;
+    }
+    let lines = SendMessageW(hwnd, EM_GETLINECOUNT, 0, 0) as i32;
+    let needed = lines * metrics.tmHeight.max(1) > (area.bottom - area.top);
+    let visible = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VSCROLL != 0;
+    if visible != needed {
+        ShowScrollBar(hwnd, SB_VERT as i32, needed as i32);
+    }
 }
 
 /// 读取控件文本
@@ -247,7 +296,7 @@ pub unsafe fn populate_native_dialog(hwnd: HWND, hfont: HFONT, app: &AppState) {
                 "LISTBOX",
                 "",
                 WS_EX_CLIENTEDGE,
-                WS_BORDER | WS_VSCROLL | WS_TABSTOP | (LBS_NOTIFY as u32) | (LBS_NOINTEGRALHEIGHT as u32),
+                WS_VSCROLL | WS_TABSTOP | (LBS_NOTIFY as u32) | (LBS_NOINTEGRALHEIGHT as u32),
                 12,
                 36,
                 326,
@@ -512,7 +561,7 @@ pub unsafe fn populate_native_dialog(hwnd: HWND, hfont: HFONT, app: &AppState) {
             SendMessageW(chk, BM_SETCHECK, if ed.minimize_on_run { 1 } else { 0 }, 0);
 
             // 【备注】页签控件
-            create_ctrl(
+            let ed_remark = create_ctrl(
                 hwnd,
                 hfont,
                 "EDIT",
@@ -525,6 +574,7 @@ pub unsafe fn populate_native_dialog(hwnd: HWND, hfont: HFONT, app: &AppState) {
                 320,
                 ID_EDIT_REMARK,
             );
+            sync_remark_scrollbar(ed_remark);
 
             create_ctrl(
                 hwnd,
@@ -717,6 +767,9 @@ pub unsafe fn switch_edit_tab_visibility(hwnd: HWND, active_tab: usize) {
     let h_rem = GetDlgItem(hwnd, ID_EDIT_REMARK);
     if h_rem != 0 {
         ShowWindow(h_rem, show_rem);
+        if active_tab == 1 {
+            sync_remark_scrollbar(h_rem);
+        }
     }
     crate::edit_target_controls::refresh(hwnd, active_tab == 0);
     InvalidateRect(hwnd, ptr::null(), 1);
